@@ -2712,7 +2712,7 @@ dependencies = [
 
 [[package]]
 name = "privatei"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "chrono",
  "privatei-ai",
@@ -2730,7 +2730,7 @@ dependencies = [
 
 [[package]]
 name = "privatei-ai"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "chrono",
  "llama-cpp-2",
@@ -2740,14 +2740,14 @@ dependencies = [
 
 [[package]]
 name = "privatei-core"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "privatei-net"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "serde_json",
  "sha2",
@@ -2756,7 +2756,7 @@ dependencies = [
 
 [[package]]
 name = "privatei-platform"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "png",
  "privatei-core",
@@ -2765,7 +2765,7 @@ dependencies = [
 
 [[package]]
 name = "privatei-store"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "privatei-core",
  "rusqlite",

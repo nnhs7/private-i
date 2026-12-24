@@ -6,7 +6,7 @@
   const PALETTE = ['#6aa9d8', '#7cc4a0', '#c99ad6', '#e0937e', '#d6c46c', '#8f9fe8', '#d88fb2', '#86c9c2'];
   const OTHER = '#5d7186';
 
-  const gb = (b) => `${(b / 2 ** 30).toFixed(1)}GB`;
+  const gb = (b) => (b >= 2 ** 30 ? `${(b / 2 ** 30).toFixed(1)}GB` : `${Math.max(1, Math.round(b / 2 ** 20))}MB`);
   const pad = (n) => String(n).padStart(2, '0');
   const toInput = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   const hm = (ms) => { const d = new Date(ms); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
