@@ -1,0 +1,34 @@
+name: release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: 1.4.309.0
+          install_runtime: false
+          cache: true
+          stripdown: true
+      - run: npm ci
+      - name: Build installer
+        shell: bash
+        run: |
+          npx tauri build --features gpu || npx tauri build --features gpu
+      - name: No network outside crates/net
+        shell: bash
+        run: sh scripts/check-no-network.sh target/release/privatei.exe
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" target/release/bundle/nsis/*_x64-setup.exe --title "Private I ${GITHUB_REF_NAME#v}" --generate-notes

@@ -1,0 +1,11 @@
+[package]
+name = "privatei-net"
+description = "The only crate allowed to use the network: the one-time AI model download and the update check you start yourself."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ureq = "3.6.0"
+sha2 = "0.11"
+serde_json = "1"

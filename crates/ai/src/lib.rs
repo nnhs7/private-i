@@ -1,0 +1,447 @@
+use llama_cpp_2::context::params::LlamaContextParams;
+use llama_cpp_2::llama_backend::LlamaBackend;
+use llama_cpp_2::llama_batch::LlamaBatch;
+use llama_cpp_2::model::params::LlamaModelParams;
+use llama_cpp_2::model::{LlamaChatMessage, LlamaModel};
+use llama_cpp_2::sampling::LlamaSampler;
+use privatei_core::{DayTopic, Event};
+use std::collections::HashMap;
+use std::num::NonZeroU32;
+use std::path::Path;
+
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+const MIN_LINE_MS: i64 = 60_000;
+const MAX_LINES: usize = 150;
+const MAX_TITLE: usize = 80;
+const N_CTX: u32 = 16_384;
+const N_BATCH: usize = 2048;
+const MAX_OUTPUT: usize = 4096;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub app: String,
+    pub site: Option<String>,
+    pub channel: Option<String>,
+    pub title: String,
+    pub ms: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Topic {
+    pub name: String,
+    pub lines: Vec<usize>,
+    pub ms: i64,
+}
+
+pub struct Day {
+    pub lines: Vec<Line>,
+    pub dropped_ms: i64,
+    pub event_line: Vec<Option<usize>>,
+}
+
+fn strip_noise(title: &str) -> String {
+    let t: String = title.chars().filter(|c| !matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{feff}')).collect();
+    let mut t = t.trim();
+    loop {
+        let before = t;
+        t = t.trim_start_matches(|c: char| !c.is_alphanumeric() && !"([<\"'".contains(c)).trim_start();
+        if let Some(rest) = t.strip_prefix('(')
+            && let Some((n, rest)) = rest.split_once(')')
+                && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit() || c == '+') {
+                    t = rest.trim_start();
+                }
+        if t == before {
+            return t.to_string();
+        }
+    }
+}
+
+fn strip_common_suffixes(titles: &mut [&mut String]) {
+    for _ in 0..3 {
+        let distinct: std::collections::HashSet<&str> = titles.iter().map(|t| t.as_str()).collect();
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for t in &distinct {
+            if let Some((_, last)) = t.rsplit_once(" - ") {
+                *counts.entry(last).or_default() += 1;
+            }
+        }
+        let Some((suffix, n)) = counts.into_iter().max_by_key(|&(_, n)| n) else { return };
+        if n < 3 || n * 10 < distinct.len() * 6 {
+            return;
+        }
+        let tail = format!(" - {suffix}");
+        for t in titles.iter_mut() {
+            if let Some(head) = t.strip_suffix(&tail) {
+                **t = head.to_string();
+            }
+        }
+    }
+}
+
+struct Row {
+    ev: usize,
+    app: String,
+    site: Option<String>,
+    channel: Option<String>,
+    title: String,
+    ms: i64,
+}
+
+fn strip_by<K: std::hash::Hash + Eq>(rows: &mut [Row], key: impl Fn(&Row) -> K) {
+    let mut groups: HashMap<K, Vec<&mut String>> = HashMap::new();
+    for r in rows.iter_mut() {
+        groups.entry(key(r)).or_default().push(&mut r.title);
+    }
+    for titles in groups.values_mut() {
+        strip_common_suffixes(titles);
+    }
+}
+
+type LineAcc = (i64, Vec<usize>);
+type LineKey = (String, Option<String>, Option<String>, String);
+
+const MIN_CHANNEL_MS: i64 = 10 * 60_000;
+
+pub fn day_lines(events: &[Event], start_ms: i64, end_ms: i64) -> Day {
+    let mut rows: Vec<Row> = Vec::new();
+    for (ev, e) in events.iter().enumerate() {
+        if e.act.is_away {
+            continue;
+        }
+        let ms = e.end_ms.min(end_ms) - e.start_ms.max(start_ms);
+        if ms <= 0 {
+            continue;
+        }
+        let app = e.act.process.strip_suffix(".exe").unwrap_or(&e.act.process).to_string();
+        rows.push(Row { ev, app, site: e.act.domain.clone(), channel: e.act.channel.clone(), title: strip_noise(&e.act.title), ms });
+    }
+    strip_by(&mut rows, |r| r.app.clone());
+    strip_by(&mut rows, |r| (r.app.clone(), r.site.clone()));
+
+    let mut merged: HashMap<LineKey, LineAcc> = HashMap::new();
+    for Row { ev, app, site, channel, mut title, ms } in rows {
+        if title.chars().count() > MAX_TITLE {
+            title = title.chars().take(MAX_TITLE).collect::<String>() + "…";
+        }
+        let m = merged.entry((app, site, channel, title)).or_default();
+        m.0 += ms;
+        m.1.push(ev);
+    }
+
+    let mut all: Vec<(Line, Vec<usize>)> = merged.into_iter().map(|((app, site, channel, title), (ms, evs))| (Line { app, site, channel, title, ms }, evs)).collect();
+    all.sort_by(|(a, _), (b, _)| b.ms.cmp(&a.ms).then_with(|| a.title.cmp(&b.title)));
+    let keep = all.iter().take(MAX_LINES).take_while(|(l, _)| l.ms >= MIN_LINE_MS).count();
+    let dropped_ms = all[keep..].iter().map(|(l, _)| l.ms).sum();
+    all.truncate(keep);
+    let mut event_line = vec![None; events.len()];
+    for (i, (_, evs)) in all.iter().enumerate() {
+        for &ev in evs {
+            event_line[ev] = Some(i);
+        }
+    }
+    Day { lines: all.into_iter().map(|(l, _)| l).collect(), dropped_ms, event_line }
+}
+
+const SYSTEM: &str = "너는 사용자의 하루 컴퓨터 활동 기록을 정리하는 도우미야.
+각 줄은 `번호. 앱 | 사이트 | 창 제목 | 시간` 형식이야.
+줄마다 `번호|대상|한 일` 한 줄을 써.
+대상: 그 창이 무엇에 대한 것인지. 창 제목에 나온 고유한 이름을 그대로 써 (작품명, 게임명, 프로젝트명, 과목, 인물, 상품, 글 제목의 핵심어).
+\"정보\", \"검색\", \"엔터테인먼트\", \"커뮤니티\", \"영상\" 같은 분야 이름은 대상이 아니야.
+같은 대상이면 앞에서 쓴 것과 글자까지 똑같이 써. 같은 대상을 영어, 한국어, 줄임말, 별명으로 다르게 부르면 처음 쓴 이름 하나로 통일해 (예: Stardew Valley와 스타듀 밸리, LoL과 리그 오브 레전드). 같은 게임의 클라이언트, 공략 사이트, 공략 영상은 모두 그 게임이 대상이야. 같은 시리즈의 작품들도 하나의 대상이야.
+한 일: 짧은 동사구 (플레이, 시청, 찾아보기, 공략 보기, 개발, 대화, 과제, 쇼핑).
+제목만으로 대상을 알 수 없으면 대상에 -를 써.
+예시:
+3|해리 포터|찾아보기
+4|운영체제 과제|과제
+5|에어팟 프로|가격 비교
+6|-|-";
+
+const GRAMMAR: &str = r#"root ::= item{1,200}
+item ::= [0-9]{1,3} "|" field "|" field "\n"
+field ::= [^|\n]{1,30}
+"#;
+
+pub const PROMPT_VERSION: u32 = 6;
+
+pub fn prompt(lines: &[Line]) -> String {
+    let mut s = String::new();
+    for (i, l) in lines.iter().enumerate() {
+        let min = (l.ms + 30_000) / 60_000;
+        s += &format!("{}. {} | {} | {} | {}분\n", i + 1, l.app, l.site.as_deref().unwrap_or("-"), l.title.replace('|', "/"), min);
+    }
+    s
+}
+
+fn subject_key(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
+}
+
+pub fn assign(lines: &[Line], raw: &str) -> Vec<Topic> {
+    let mut label: Vec<Option<(String, String)>> = vec![None; lines.len()];
+    for row in raw.lines() {
+        let mut parts = row.splitn(3, '|').map(str::trim);
+        let (Some(n), Some(subject), Some(action)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        let Some(i) = n.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).filter(|&i| i < lines.len()) else { continue };
+        if label[i].is_some() || subject.is_empty() || subject == "-" || subject.starts_with("기타") {
+            continue;
+        }
+        label[i] = Some((subject.to_string(), action.to_string()));
+    }
+    let mut fold_to: Vec<Option<String>> = vec![None; lines.len()];
+    for ((l, fold), line) in label.iter_mut().zip(&mut fold_to).zip(lines) {
+        if let Some(site) = line.site.as_deref().and_then(privatei_core::video_site) {
+            let site = if site == "YouTube" { "유튜브" } else { site };
+            *l = Some((line.channel.as_ref().map_or_else(|| site.to_string(), |c| format!("{site}({c})")), "시청".to_string()));
+            if line.channel.is_some() {
+                *fold = Some(format!("{site} 시청"));
+            }
+        }
+    }
+
+    let mut topics: Vec<Topic> = Vec::new();
+    let mut folds: Vec<Option<String>> = Vec::new();
+    let mut keys: Vec<String> = Vec::new();
+    let mut rest = Vec::new();
+    for (i, l) in label.iter().enumerate() {
+        let Some((subject, action)) = l else {
+            rest.push(i);
+            continue;
+        };
+        let key = subject_key(subject);
+        match keys.iter().position(|k| *k == key) {
+            Some(t) => topics[t].lines.push(i),
+            None => {
+                keys.push(key);
+                folds.push(fold_to[i].clone());
+                let name = if action.is_empty() || action == "-" || subject.ends_with(action.as_str()) { subject.clone() } else { format!("{subject} {action}") };
+                topics.push(Topic { name, lines: vec![i], ms: 0 });
+            }
+        }
+    }
+    let ms_of = |t: &Topic| t.lines.iter().map(|&i| lines[i].ms).sum::<i64>();
+    for t in 0..topics.len() {
+        let Some(target) = folds[t].clone().filter(|_| ms_of(&topics[t]) < MIN_CHANNEL_MS) else { continue };
+        let moved = std::mem::take(&mut topics[t].lines);
+        match topics.iter().position(|x| x.name == target) {
+            Some(j) => topics[j].lines.extend(moved),
+            None => {
+                topics.push(Topic { name: target, lines: moved, ms: 0 });
+                folds.push(None);
+            }
+        }
+    }
+    topics.retain(|t| !t.lines.is_empty());
+    if !rest.is_empty() {
+        topics.push(Topic { name: "기타".into(), lines: rest, ms: 0 });
+    }
+    for t in &mut topics {
+        t.ms = ms_of(t);
+    }
+    topics.sort_by_key(|t| std::cmp::Reverse(t.ms));
+    topics
+}
+
+pub const MIN_TOPIC_MS: i64 = 3 * 60_000;
+
+pub fn day_topics(events: &[Event], day: &Day, topics: &[Topic], start_ms: i64, end_ms: i64) -> Vec<DayTopic> {
+    let mut line_topic = vec![usize::MAX; day.lines.len()];
+    let mut out: Vec<DayTopic> = Vec::new();
+    let mut other: Vec<usize> = Vec::new();
+    for t in topics {
+        if t.name == "기타" || t.ms < MIN_TOPIC_MS {
+            other.extend(&t.lines);
+            continue;
+        }
+        for &i in &t.lines {
+            line_topic[i] = out.len();
+        }
+        out.push(DayTopic { name: t.name.clone(), ms: t.ms, detail: detail(&day.lines, &t.lines), spans: Vec::new() });
+    }
+    let other_ms: i64 = other.iter().map(|&i| day.lines[i].ms).sum::<i64>() + day.dropped_ms;
+    let other_idx = out.len();
+    for (i, e) in events.iter().enumerate() {
+        if e.act.is_away {
+            continue;
+        }
+        let s = e.start_ms.max(start_ms);
+        let end = e.end_ms.min(end_ms);
+        if end <= s {
+            continue;
+        }
+        let t = day.event_line[i].map_or(other_idx, |l| if line_topic[l] == usize::MAX { other_idx } else { line_topic[l] });
+        if t == other_idx {
+            continue;
+        }
+        let spans = &mut out[t].spans;
+        match spans.last_mut() {
+            Some(last) if s - last.1 <= 60_000 => last.1 = last.1.max(end),
+            _ => spans.push((s, end)),
+        }
+    }
+    if other_ms > 0 {
+        out.push(DayTopic { name: "기타".into(), ms: other_ms, detail: detail(&day.lines, &other), spans: Vec::new() });
+    }
+    out
+}
+
+fn detail(lines: &[Line], idx: &[usize]) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for &i in idx {
+        let n = lines[i].site.as_deref().unwrap_or(&lines[i].app);
+        if !names.contains(&n) {
+            names.push(n);
+        }
+    }
+    names.truncate(3);
+    names.join(", ")
+}
+
+pub struct Run {
+    pub topics: Vec<Topic>,
+    pub raw: String,
+    pub prompt_tokens: usize,
+    pub output_tokens: usize,
+    pub load_secs: f32,
+    pub gen_secs: f32,
+}
+
+pub fn group(model_path: &Path, lines: &[Line], gpu_layers: u32) -> Result<Run> {
+    let t0 = std::time::Instant::now();
+    let mut backend = LlamaBackend::init()?;
+    backend.void_logs();
+    let params = LlamaModelParams::default().with_n_gpu_layers(gpu_layers);
+    let model = LlamaModel::load_from_file(&backend, model_path, &params)?;
+
+    let tmpl = model.chat_template(None)?;
+    let msgs = [LlamaChatMessage::new("system".into(), SYSTEM.into())?, LlamaChatMessage::new("user".into(), prompt(lines))?];
+    let tmpl_src = tmpl.to_str()?;
+    let mut text = if tmpl_src.contains("<|turn>") {
+        format!("<|turn>system\n{SYSTEM}<turn|>\n<|turn>user\n{}<turn|>\n<|turn>model\n", prompt(lines))
+    } else {
+        model.apply_chat_template(&tmpl, &msgs, true)?
+    };
+    if tmpl_src.contains("<think>") {
+        text += "<think>\n\n</think>\n\n";
+    }
+    let vocab = model.vocab();
+    let tokens = vocab.tokenize(text.as_bytes(), true, true);
+    if tokens.len() + MAX_OUTPUT > N_CTX as usize {
+        return Err(format!("prompt too long: {} tokens", tokens.len()).into());
+    }
+
+    let threads = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).max(1)) as i32;
+    let ctx_params = LlamaContextParams::default()
+        .with_n_ctx(NonZeroU32::new(N_CTX))
+        .with_n_batch(N_BATCH as u32)
+        .with_n_threads(threads)
+        .with_n_threads_batch(threads);
+    let mut ctx = model.new_context(&backend, ctx_params)?;
+
+    let load_secs = t0.elapsed().as_secs_f32();
+    let t1 = std::time::Instant::now();
+    let mut batch = LlamaBatch::new(N_BATCH, 1);
+    for (c, chunk) in tokens.chunks(N_BATCH).enumerate() {
+        batch.clear();
+        for (j, &t) in chunk.iter().enumerate() {
+            let pos = c * N_BATCH + j;
+            batch.add(t, pos as i32, &[0], pos + 1 == tokens.len())?;
+        }
+        ctx.decode(&mut batch)?;
+    }
+
+    let mut sampler = LlamaSampler::chain_simple([LlamaSampler::top_k(64), LlamaSampler::grammar(&model, GRAMMAR, "root")?, LlamaSampler::greedy()]);
+    let mut out = Vec::new();
+    let mut pos = tokens.len();
+    let mut n_out = 0;
+    while n_out < MAX_OUTPUT {
+        let tok = sampler.sample(&ctx, batch.n_tokens() - 1);
+        if vocab.is_eog(tok) {
+            break;
+        }
+        out.extend(vocab.token_to_piece(tok, false, None));
+        n_out += 1;
+        batch.clear();
+        batch.add(tok, pos as i32, &[0], true)?;
+        pos += 1;
+        ctx.decode(&mut batch)?;
+    }
+    let raw = String::from_utf8_lossy(&out).into_owned();
+    let topics = assign(lines, &raw);
+    Ok(Run { topics, raw, prompt_tokens: tokens.len(), output_tokens: n_out, load_secs, gen_secs: t1.elapsed().as_secs_f32() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use privatei_core::Activity;
+
+    fn ev(start: i64, end: i64, process: &str, title: &str, away: bool) -> Event {
+        Event { id: 0, start_ms: start, end_ms: end, act: Activity { process: process.into(), title: title.into(), url: None, domain: None, channel: None, is_away: away } }
+    }
+
+    #[test]
+    fn noise_is_stripped() {
+        assert_eq!(strip_noise("(3) 받은편지함"), "받은편지함");
+        assert_eq!(strip_noise("⠋ ✳ Claude Code"), "Claude Code");
+        assert_eq!(strip_noise("● main.rs"), "main.rs");
+        assert_eq!(strip_noise("(주)회사 공지"), "(주)회사 공지");
+        assert_eq!(strip_noise("[PR] 리뷰"), "[PR] 리뷰");
+    }
+
+    #[test]
+    fn lines_merge_suffixes_and_skip_away() {
+        let m = 60_000;
+        let events = [
+            ev(0, 10 * m, "msedge.exe", "강의 노트 - 개인 - Microsoft\u{200b} Edge", false),
+            ev(10 * m, 15 * m, "msedge.exe", "(2) 강의 노트 - 개인 - Microsoft Edge", false),
+            ev(15 * m, 20 * m, "msedge.exe", "쇼핑 - 개인 - Microsoft Edge", false),
+            ev(20 * m, 25 * m, "msedge.exe", "뉴스 - 개인 - Microsoft Edge", false),
+            ev(25 * m, 90 * m, "LockApp.exe", "잠금", true),
+            ev(90 * m, 90 * m + 1000, "notepad.exe", "메모", false),
+        ];
+        let day = day_lines(&events, 0, 100 * m);
+        let titles: Vec<(&str, i64)> = day.lines.iter().map(|l| (l.title.as_str(), l.ms / m)).collect();
+        assert_eq!(titles, [("강의 노트", 15), ("뉴스", 5), ("쇼핑", 5)]);
+        assert_eq!(day.dropped_ms, 1000);
+    }
+
+    #[test]
+    fn topics_get_spans_and_small_ones_fold() {
+        let m = 60_000;
+        let events = [
+            ev(0, 10 * m, "code.exe", "x", false),
+            ev(10 * m, 12 * m, "notepad.exe", "y", false),
+            ev(12 * m, 20 * m, "code.exe", "x", false),
+            ev(20 * m, 30 * m, "LockApp.exe", "", true),
+            ev(30 * m, 30 * m + 500, "a.exe", "z", false),
+        ];
+        let day = day_lines(&events, 0, 40 * m);
+        let topics = assign(&day.lines, "1|X|일\n2|Y|일\n");
+        let got = day_topics(&events, &day, &topics, 0, 40 * m);
+        let want = [
+            DayTopic { name: "X 일".into(), ms: 18 * m, detail: "code".into(), spans: vec![(0, 10 * m), (12 * m, 20 * m)] },
+            DayTopic { name: "기타".into(), ms: 2 * m + 500, detail: "notepad".into(), spans: vec![] },
+        ];
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn assign_groups_by_subject() {
+        let l = |ms| Line { app: "a".into(), site: None, channel: None, title: "t".into(), ms };
+        let mut lines = vec![l(10), l(20), l(30), l(40), l(50)];
+        let yt = |ms, c: Option<&str>| Line { app: "whale".into(), site: Some("m.youtube.com".into()), channel: c.map(Into::into), title: "v".into(), ms };
+        lines.extend([yt(5, None), yt(6, Some("짧은 채널")), yt(MIN_CHANNEL_MS, Some("슈카월드"))]);
+        let raw = "1|해리 포터|찾아보기
+2| 해리포터 |시청
+2|다른 것|중복
+3|-|-
+9|범위 밖|x
+6|슈카월드|시청
+4|기타|x
+5|운영체제 과제|과제
+";
+        let got: Vec<(String, Vec<usize>, i64)> = assign(&lines, raw).into_iter().map(|t| (t.name, t.lines, t.ms)).collect();
+        assert_eq!(got, [("유튜브(슈카월드) 시청".into(), vec![7], MIN_CHANNEL_MS), ("기타".into(), vec![2, 3], 70), ("운영체제 과제".into(), vec![4], 50), ("해리 포터 찾아보기".into(), vec![0, 1], 30), ("유튜브 시청".into(), vec![5, 6], 11)]);
+    }
+}

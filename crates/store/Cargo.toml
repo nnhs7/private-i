@@ -1,0 +1,10 @@
+[package]
+name = "privatei-store"
+description = "SQLite storage for raw events and settings."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+privatei-core = { path = "../core" }
+rusqlite = { version = "0.44.0", features = ["bundled"] }

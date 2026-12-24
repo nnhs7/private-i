@@ -1,0 +1,9 @@
+[package]
+name = "privatei-core"
+description = "OS-independent rules: URL cleanup, away detection, day view building. No I/O, no network."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

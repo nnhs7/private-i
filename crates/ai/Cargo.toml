@@ -1,0 +1,16 @@
+[package]
+name = "privatei-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+privatei-core = { path = "../core" }
+llama-cpp-2 = { version = "0.1.161", default-features = false, features = [] }
+
+[dev-dependencies]
+privatei-store = { path = "../store" }
+chrono = "0.4"
+
+[features]
+vulkan = ["llama-cpp-2/vulkan"]
