@@ -11,10 +11,22 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
+      - name: Install Vulkan SDK
+        shell: pwsh
+        run: |
+          $v = '1.4.370.0'
+          Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/$v/windows/vulkansdk-windows-X64-$v.exe" -OutFile vulkansdk.exe
+          Start-Process .\vulkansdk.exe -ArgumentList '--root', "C:\VulkanSDK\$v", '--accept-licenses', '--default-answer', '--confirm-command', 'install' -Wait
+          if (-not (Test-Path "C:\VulkanSDK\$v\Lib\cmake\SPIRV-Headers")) { throw 'Vulkan SDK install failed' }
+          "VULKAN_SDK=C:\VulkanSDK\$v" >> $env:GITHUB_ENV
+          "C:\VulkanSDK\$v\Bin" >> $env:GITHUB_PATH
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-gpu
       - run: npm ci
       - run: npm run build
       - run: cargo test --workspace
-      - run: npx tauri build --no-bundle
+      - run: npx tauri build --features gpu --no-bundle
       - name: No network outside crates/net
         shell: bash
         run: sh scripts/check-no-network.sh target/release/privatei.exe
