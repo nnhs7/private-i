@@ -26,7 +26,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: cargo test --workspace
-      - run: npx tauri build --features gpu --no-bundle
+      - run: npx tauri build --features gpu --no-bundle || npx tauri build --features gpu --no-bundle
       - name: No network outside crates/net
         shell: bash
         run: sh scripts/check-no-network.sh target/release/privatei.exe
