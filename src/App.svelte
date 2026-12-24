@@ -464,7 +464,7 @@
   .hour span { position: absolute; top: -0.6rem; left: 0; width: 2.3rem; text-align: right; font-size: 0.75rem; color: var(--muted); background: var(--night); }
   .lane { position: absolute; left: 8px; right: 0; top: 0; bottom: 0; }
   .block {
-    position: absolute; left: 0; right: 0; display: flex; align-items: flex-start; padding: 8px 0 0 10px;
+    position: absolute; left: 0; right: 0; display: flex; align-items: center; justify-content: center; padding: 0;
     background: color-mix(in srgb, var(--c) 42%, var(--night-2));
     border: 0; border-left: 4px solid var(--c); border-radius: 3px 10px 10px 3px;
     overflow: visible; cursor: default; text-align: left; outline-offset: 1px;
