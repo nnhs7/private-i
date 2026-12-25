@@ -1,11 +1,19 @@
 use privatei_core::{Activity, DayTopic, Event, Settings};
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+use std::collections::HashMap;
 use std::path::Path;
 
 pub use rusqlite::Error;
 
 pub struct Store {
     conn: Connection,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Icons {
+    pub apps: HashMap<String, Vec<u8>>,
+    pub sites: HashMap<String, Vec<u8>>,
 }
 
 const SCHEMA: &str = "
@@ -49,7 +57,11 @@ CREATE TABLE IF NOT EXISTS app_icons (
     process TEXT PRIMARY KEY,
     png     BLOB NOT NULL
 );
-PRAGMA user_version = 4;
+CREATE TABLE IF NOT EXISTS site_icons (
+    domain TEXT PRIMARY KEY,
+    png    BLOB NOT NULL
+);
+PRAGMA user_version = 5;
 ";
 
 impl Store {
@@ -164,9 +176,31 @@ impl Store {
         Ok(())
     }
 
-    pub fn icons(&self) -> Result<Vec<(String, Vec<u8>)>, Error> {
-        let mut stmt = self.conn.prepare_cached("SELECT process, png FROM app_icons")?;
+    pub fn save_site_icon(&self, domain: &str, png: &[u8]) -> Result<(), Error> {
+        self.conn.execute("INSERT OR REPLACE INTO site_icons (domain, png) VALUES (?1, ?2)", params![domain, png])?;
+        Ok(())
+    }
+
+    pub fn icons(&self) -> Result<Icons, Error> {
+        Ok(Icons { apps: self.pairs("SELECT process, png FROM app_icons")?, sites: self.pairs("SELECT domain, png FROM site_icons")? })
+    }
+
+    pub fn missing_app_icons(&self) -> Result<Vec<String>, Error> {
+        self.strings("SELECT DISTINCT process FROM events WHERE process LIKE '%.exe' AND process NOT IN (SELECT process FROM app_icons)")
+    }
+
+    pub fn missing_site_icons(&self) -> Result<Vec<String>, Error> {
+        self.strings("SELECT DISTINCT domain FROM events WHERE domain IS NOT NULL AND domain NOT IN (SELECT domain FROM site_icons)")
+    }
+
+    fn pairs(&self, sql: &str) -> Result<HashMap<String, Vec<u8>>, Error> {
+        let mut stmt = self.conn.prepare_cached(sql)?;
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+    }
+
+    fn strings(&self, sql: &str) -> Result<Vec<String>, Error> {
+        let mut stmt = self.conn.prepare_cached(sql)?;
+        stmt.query_map([], |r| r.get(0))?.collect()
     }
 
     pub fn topics(&self, day: &str) -> Result<Option<Vec<DayTopic>>, Error> {
@@ -221,10 +255,22 @@ mod tests {
         assert_eq!(s.topics("2026-12-22").unwrap(), Some(vec![]));
         assert_eq!(s.topic_version("2026-12-22").unwrap(), Some(3));
         assert_eq!(s.topic_version("2026-12-21").unwrap(), None);
+        for (process, domain) in [("unknown", None), ("b.EXE", Some("x.com")), ("c.exe", Some("x.com")), ("App", Some("y.com"))] {
+            s.insert(&Activity { process: process.into(), domain: domain.map(Into::into), ..act.clone() }, 4000, 5000).unwrap();
+        }
+        let sorted = |mut v: Vec<String>| { v.sort(); v };
+        assert_eq!(sorted(s.missing_app_icons().unwrap()), ["a.exe", "b.EXE", "c.exe"]);
+        assert_eq!(sorted(s.missing_site_icons().unwrap()), ["x.com", "y.com"]);
         assert!(!s.has_icon("a.exe").unwrap());
         s.save_icon("a.exe", b"png").unwrap();
+        s.save_icon("c.exe", b"png").unwrap();
+        s.save_site_icon("x.com", b"fav").unwrap();
         assert!(s.has_icon("a.exe").unwrap());
-        assert_eq!(s.icons().unwrap(), vec![("a.exe".to_string(), b"png".to_vec())]);
+        assert_eq!(s.missing_app_icons().unwrap(), ["b.EXE"]);
+        assert_eq!(s.missing_site_icons().unwrap(), ["y.com"]);
+        let icons = s.icons().unwrap();
+        assert_eq!(icons.apps, HashMap::from([("a.exe".to_string(), b"png".to_vec()), ("c.exe".to_string(), b"png".to_vec())]));
+        assert_eq!(icons.sites, HashMap::from([("x.com".to_string(), b"fav".to_vec())]));
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }

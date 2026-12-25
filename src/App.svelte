@@ -34,7 +34,7 @@
   let date = $state(toInput(new Date()));
   let day = $state(null);
   let topics = $state(null);
-  let icons = $state({});
+  let icons = $state({ apps: {}, sites: {} });
   let mode = $state(localStorage.getItem('view') === 'list' ? 'list' : 'schedule');
   $effect(() => localStorage.setItem('view', mode));
   let error = $state('');
@@ -78,10 +78,12 @@
     ['laftel.net', '#816bff', '#fff', 'L'], ['disneyplus.com', '#0e3d8c', '#fff', 'D'], ['primevideo.com', '#1a98ff', '#fff', 'P'],
   ];
   const siteOf = (domain) => domain && SITES.find(([d]) => domain === d || domain.endsWith('.' + d));
+  const hasSite = (domain) => domain && (icons.sites[domain] || siteOf(domain));
   const iconOf = (process, domain) => {
     const site = siteOf(domain);
+    if (domain && icons.sites[domain]) return { src: icons.sites[domain], label: domain, c: site?.[1] ?? colors.get(process) ?? OTHER };
     if (site) return { bg: site[1], fg: site[2], glyph: site[3], label: site[0], c: site[1] };
-    if (process && icons[process]) return { src: icons[process], label: appName(process), c: colors.get(process) ?? OTHER };
+    if (process && icons.apps[process]) return { src: icons.apps[process], label: appName(process), c: colors.get(process) ?? OTHER };
     const name = process ? appName(process) : domain ?? '?';
     return { bg: process ? colors.get(process) ?? OTHER : OTHER, fg: '#16222e', glyph: name[0].toUpperCase(), label: name, c: process ? colors.get(process) ?? OTHER : OTHER };
   };
@@ -92,7 +94,7 @@
       for (const [a, b] of spans) {
         const o = Math.min(b, seg.end_ms) - Math.max(a, seg.start_ms);
         if (o <= 0) continue;
-        const k = siteOf(seg.domain) ? `${seg.process}|${seg.domain}` : `${seg.process}|`;
+        const k = hasSite(seg.domain) ? `${seg.process}|${seg.domain}` : `${seg.process}|`;
         by.set(k, (by.get(k) ?? 0) + o);
       }
     }
@@ -144,9 +146,10 @@
   };
   const spanText = (spans) =>
     spans.slice(0, 4).map(([a, b]) => `${hm(a)}–${hm(b)}`).join(', ') + (spans.length > 4 ? ` 외 ${spans.length - 4}번` : '');
+  const dataUrls = (m) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, `data:image/png;base64,${btoa(String.fromCharCode(...v))}`]));
   const loadIcons = () =>
     invoke('get_icons').then((m) => {
-      icons = Object.fromEntries(Object.entries(m).map(([k, v]) => [k, `data:image/png;base64,${btoa(String.fromCharCode(...v))}`]));
+      icons = { apps: dataUrls(m.apps), sites: dataUrls(m.sites) };
     });
 
   async function load(value) {
@@ -205,6 +208,7 @@
     });
     loadIcons();
     const unTopics = listen('topics', () => { load(date); loadIcons(); });
+    const unIcons = listen('icons', loadIcons);
     const unModels = listen('models', refreshModels);
     const unUpdate = listen('update', refreshUpdate);
     const timer = setInterval(() => {
@@ -212,7 +216,7 @@
       if (isToday) { load(date); loadIcons(); }
     }, 60_000);
     const unlisten = listen('open-today', () => { date = logicalToday(Date.now()); });
-    return () => { clearInterval(timer); unlisten.then((f) => f()); unTopics.then((f) => f()); unModels.then((f) => f()); unUpdate.then((f) => f()); };
+    return () => { clearInterval(timer); unlisten.then((f) => f()); unTopics.then((f) => f()); unIcons.then((f) => f()); unModels.then((f) => f()); unUpdate.then((f) => f()); };
   });
 </script>
 
@@ -276,6 +280,7 @@
                     aria-label="{b.name}, {hm(b.a)}부터 {hm(b.b)}까지"
                   >
                     {@render badge(b.icon)}
+                    <span class="name">{b.name}</span>
                     <span class="tip"><strong>{b.name}</strong><span>{hm(b.a)}–{hm(b.b)}, {dur(b.b - b.a)}</span></span>
                   </button>
                 {/each}
@@ -464,13 +469,14 @@
   .hour span { position: absolute; top: -0.6rem; left: 0; width: 2.3rem; text-align: right; font-size: 0.75rem; color: var(--muted); background: var(--night); }
   .lane { position: absolute; left: 8px; right: 0; top: 0; bottom: 0; }
   .block {
-    position: absolute; left: 0; right: 0; display: flex; align-items: center; justify-content: center; padding: 0;
+    position: absolute; left: 0; right: 0; display: flex; align-items: center; justify-content: center; gap: 0.5rem; padding: 0 0.75rem;
     background: color-mix(in srgb, var(--c) 42%, var(--night-2));
     border: 0; border-left: 4px solid var(--c); border-radius: 3px 10px 10px 3px;
     overflow: visible; cursor: default; text-align: left; outline-offset: 1px;
   }
   .block:hover, .block:focus-visible { z-index: 2; border-color: var(--c); background: color-mix(in srgb, var(--c) 58%, var(--night-2)); }
   .block .icon { width: 28px; height: 28px; border-radius: 22%; font-size: 0.85rem; }
+  .block .name { min-width: 0; font-size: 0.9rem; font-weight: 500; color: var(--text); }
   .tip {
     display: none; position: absolute; left: 12px; bottom: calc(100% + 6px); z-index: 3; pointer-events: none;
     flex-direction: column; gap: 0.1rem; min-width: 12rem; max-width: 22rem; padding: 0.5rem 0.75rem;

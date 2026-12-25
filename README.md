@@ -57,6 +57,7 @@ You don't have to take our word for it. [Check it yourself](#verify-it-yourself)
 | Address (browsers only) | `mail.google.com/mail/u/0`: domain and path only. Everything after `?` or `#` is removed before saving. |
 | Away | yes / no |
 | App icon | taken once from the program file, to show next to its name |
+| Site icon | copied once from the browser's own icon cache on this PC; nothing is downloaded |
 | YouTube channel | read from the open page, only on `youtube.com/watch` |
 
 Private I does **not** record keystrokes, screenshots, clipboard contents or file contents.

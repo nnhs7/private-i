@@ -8,3 +8,4 @@ license.workspace = true
 [dependencies]
 privatei-core = { path = "../core" }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }

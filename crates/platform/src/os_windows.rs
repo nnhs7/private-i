@@ -1,7 +1,10 @@
 use std::cell::Cell;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
-use windows::core::BOOL;
+use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW};
+use windows::core::{BOOL, HSTRING};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::System::SystemInformation::{GetTickCount, GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
@@ -264,8 +267,166 @@ unsafe fn icon_png(icon: HICON) -> Option<Vec<u8>> {
     Some(out)
 }
 
+pub fn find_exe(name: &str) -> Option<String> {
+    running_exe(name).or_else(|| app_path(name)).or_else(|| installed_exe(name))
+}
+
+fn running_exe(name: &str) -> Option<String> {
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut found = None;
+        let mut more = Process32FirstW(snap, &mut entry).is_ok();
+        while more && found.is_none() {
+            let n = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            if String::from_utf16_lossy(&entry.szExeFile[..n]).eq_ignore_ascii_case(name) {
+                found = process_path(entry.th32ProcessID);
+            }
+            more = Process32NextW(snap, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snap);
+        found
+    }
+}
+
+fn app_path(name: &str) -> Option<String> {
+    let sub = format!("Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\{name}");
+    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
+        .into_iter()
+        .filter_map(|root| reg_str(root, &sub, ""))
+        .map(|p| p.trim_matches('"').to_string())
+        .find(|p| Path::new(p).is_file())
+}
+
+fn installed_exe(name: &str) -> Option<String> {
+    const UNINSTALL: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
+    const UNINSTALL_32: &str = "Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for (root, path) in [(HKEY_CURRENT_USER, UNINSTALL), (HKEY_LOCAL_MACHINE, UNINSTALL), (HKEY_LOCAL_MACHINE, UNINSTALL_32)] {
+        for sub in subkeys(root, path) {
+            let sub = format!("{path}\\{sub}");
+            let location = reg_str(root, &sub, "InstallLocation").map(|p| PathBuf::from(p.trim_matches('"')));
+            let icon = reg_str(root, &sub, "DisplayIcon").and_then(|p| icon_folder(&p));
+            for dir in [location, icon].into_iter().flatten() {
+                if !dir.as_os_str().is_empty() && !dirs.iter().any(|d| d.as_os_str().eq_ignore_ascii_case(dir.as_os_str())) {
+                    dirs.push(dir);
+                }
+            }
+        }
+    }
+    dirs.iter().find_map(|d| find_in(d, name, 3)).map(|p| p.to_string_lossy().into_owned())
+}
+
+fn icon_folder(display_icon: &str) -> Option<PathBuf> {
+    let s = display_icon.trim();
+    let file = match s.strip_prefix('"') {
+        Some(rest) => rest.split('"').next()?,
+        None => s.split(',').next()?,
+    };
+    Path::new(file.trim()).parent().map(Path::to_path_buf)
+}
+
+fn find_in(dir: &Path, name: &str, depth: u32) -> Option<PathBuf> {
+    let mut subdirs = Vec::new();
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_file() && entry.file_name().to_string_lossy().eq_ignore_ascii_case(name) {
+            return Some(entry.path());
+        }
+        if kind.is_dir() && depth > 0 {
+            subdirs.push(entry.path());
+        }
+    }
+    subdirs.iter().find_map(|d| find_in(d, name, depth - 1))
+}
+
+fn reg_str(root: HKEY, sub: &str, value: &str) -> Option<String> {
+    let mut buf = [0u16; 2048];
+    let mut len = size_of_val(&buf) as u32;
+    let r = unsafe { RegGetValueW(root, &HSTRING::from(sub), &HSTRING::from(value), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as _), Some(&mut len)) };
+    if r.is_err() {
+        return None;
+    }
+    let s = String::from_utf16_lossy(&buf[..len as usize / 2]);
+    let s = s.trim_end_matches('\0').trim();
+    (!s.is_empty()).then(|| s.to_string())
+}
+
+fn subkeys(root: HKEY, path: &str) -> Vec<String> {
+    let mut key = HKEY::default();
+    let mut out = Vec::new();
+    unsafe {
+        if RegOpenKeyExW(root, &HSTRING::from(path), None, KEY_READ, &mut key).is_err() {
+            return out;
+        }
+        for i in 0.. {
+            let mut buf = [0u16; 256];
+            let mut len = buf.len() as u32;
+            if RegEnumKeyExW(key, i, Some(PWSTR(buf.as_mut_ptr())), &mut len, None, None, None, None).is_err() {
+                break;
+            }
+            out.push(String::from_utf16_lossy(&buf[..len as usize]));
+        }
+        let _ = RegCloseKey(key);
+    }
+    out
+}
+
+pub fn browser_favicon(domain: &str) -> Option<Vec<u8>> {
+    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    ["Naver\\Naver Whale", "Google\\Chrome", "Microsoft\\Edge"]
+        .iter()
+        .flat_map(|b| profiles(&local.join(b).join("User Data")))
+        .find_map(|p| cached_favicon(&p.join("Favicons"), domain))
+}
+
+fn profiles(user_data: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(user_data)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n == "Default" || n.starts_with("Profile ")))
+        .map(|e| e.path())
+        .collect()
+}
+
+fn cached_favicon(db: &Path, domain: &str) -> Option<Vec<u8>> {
+    if !db.is_file() {
+        return None;
+    }
+    let tmp = std::env::temp_dir().join(format!("privatei-favicons-{}", std::process::id()));
+    let png = std::fs::copy(db, &tmp).ok().and_then(|_| favicon_from(&tmp, domain));
+    for ext in ["", "-journal", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ext}", tmp.display()));
+    }
+    png
+}
+
+fn favicon_from(db: &Path, domain: &str) -> Option<Vec<u8>> {
+    let conn = rusqlite::Connection::open(db).ok()?;
+    let [a, b, c, d] = ["https://", "https://www.", "http://", "http://www."].map(|p| format!("{p}{domain}/"));
+    conn.query_row(
+        "SELECT b.image_data FROM icon_mapping m JOIN favicon_bitmaps b ON b.icon_id = m.icon_id
+         WHERE (substr(m.page_url, 1, length(?1)) = ?1 OR substr(m.page_url, 1, length(?2)) = ?2
+             OR substr(m.page_url, 1, length(?3)) = ?3 OR substr(m.page_url, 1, length(?4)) = ?4)
+           AND substr(b.image_data, 1, 8) = x'89504E470D0A1A0A'
+         ORDER BY abs(b.width - 32) LIMIT 1",
+        [a, b, c, d],
+        |r| r.get(0),
+    )
+    .ok()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn finds_exes_and_survives_unknown_favicons() {
+        let explorer = super::find_exe("explorer.exe").unwrap();
+        assert!(explorer.to_lowercase().ends_with("\\explorer.exe"));
+        assert!(super::find_exe("no-such-program-privatei.exe").is_none());
+        assert!(super::browser_favicon("no-such-site.privatei.invalid").is_none());
+    }
+
     #[test]
     fn explorer_icon_is_a_png() {
         let windir = std::env::var("SystemRoot").unwrap();

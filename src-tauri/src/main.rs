@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod icons;
 mod models;
 mod topics;
 mod tracker;
@@ -35,8 +36,8 @@ fn get_topics(db: State<Db>, t: State<topics::Topics>, day: String) -> Result<to
 }
 
 #[tauri::command]
-fn get_icons(db: State<Db>) -> Result<std::collections::HashMap<String, Vec<u8>>, String> {
-    Ok(db.0.lock().unwrap().icons().map_err(err)?.into_iter().collect())
+fn get_icons(db: State<Db>) -> Result<privatei_store::Icons, String> {
+    db.0.lock().unwrap().icons().map_err(err)
 }
 
 #[derive(Serialize)]
@@ -195,6 +196,7 @@ fn main() {
             app.manage(models::Models::new(models_dir.clone()));
             let t = topics::Topics { models: models_dir, status: Default::default() };
             topics::start(app.handle().clone(), &db_path, &t)?;
+            icons::start(app.handle().clone(), &db_path)?;
             app.manage(t);
             setup_tray(app, paused, poke)?;
 
