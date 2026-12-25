@@ -5,11 +5,11 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-privatei-core = { version = "0.4.5", path = "../crates/core" }
-privatei-platform = { version = "0.4.5", path = "../crates/platform" }
-privatei-store = { version = "0.4.5", path = "../crates/store" }
-privatei-ai = { version = "0.4.5", path = "../crates/ai" }
-privatei-net = { version = "0.4.5", path = "../crates/net" }
+privatei-core = { version = "0.4.6", path = "../crates/core" }
+privatei-platform = { version = "0.4.6", path = "../crates/platform" }
+privatei-store = { version = "0.4.6", path = "../crates/store" }
+privatei-ai = { version = "0.4.6", path = "../crates/ai" }
+privatei-net = { version = "0.4.6", path = "../crates/net" }
 chrono = "0.4"
 serde = "1.0.230"
 serde_json = "1.0.157"
