@@ -192,13 +192,26 @@ fn app_name(process: &str) -> &str {
 const APP_TITLE_SHARE: f64 = 0.8;
 
 fn names_match(app: &str, title: &str) -> bool {
-    let norm = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect::<String>();
-    let (a, t) = (norm(app), norm(title));
+    let (a, t) = (norm_name(app), norm_name(title));
     let prefix = a.chars().zip(t.chars()).take_while(|(x, y)| x == y).count();
     !t.is_empty() && (a.contains(&t) || t.contains(&a) || prefix >= 4)
 }
 
-fn app_titles(lines: &[Line]) -> HashMap<&str, &str> {
+fn norm_name(s: &str) -> String {
+    s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
+}
+
+fn clean_app_title(title: &str) -> String {
+    let mut t = title.replace("(TM)", "").replace("(R)", "").replace(['™', '®'], "");
+    for tail in [" Client", " Launcher"] {
+        if let Some(head) = t.trim_end().strip_suffix(tail).filter(|h| h.split_whitespace().count() >= 2) {
+            t = head.to_string();
+        }
+    }
+    t.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn app_titles(lines: &[Line]) -> HashMap<&str, String> {
     let mut by_app: HashMap<&str, HashMap<&str, i64>> = HashMap::new();
     for l in lines.iter().filter(|l| !privatei_core::is_browser(&format!("{}.exe", l.app))) {
         *by_app.entry(&l.app).or_default().entry(&l.title).or_default() += l.ms;
@@ -209,13 +222,24 @@ fn app_titles(lines: &[Line]) -> HashMap<&str, &str> {
             let total: i64 = titles.values().sum();
             let (title, ms) = titles.into_iter().max_by_key(|&(_, ms)| ms)?;
             let named = names_match(app, title) && !title.contains(" - ") && ms as f64 >= total as f64 * APP_TITLE_SHARE;
-            named.then_some((app, title))
+            named.then(|| (app, clean_app_title(title))).filter(|(_, t)| !t.is_empty())
         })
         .collect()
 }
 
+fn merge_same_game(mut titles: HashMap<&str, String>) -> HashMap<&str, String> {
+    let names: Vec<String> = titles.values().cloned().collect();
+    for name in titles.values_mut() {
+        let n = norm_name(name);
+        if let Some(shorter) = names.iter().filter(|m| m.len() < name.len() && !norm_name(m).is_empty() && n.contains(&norm_name(m))).min_by_key(|m| m.len()) {
+            *name = shorter.clone();
+        }
+    }
+    titles
+}
+
 pub fn assign(lines: &[Line], raw: &str) -> Vec<Topic> {
-    let app_titles = app_titles(lines);
+    let app_titles = merge_same_game(app_titles(lines));
     let mut label: Vec<Option<(String, String)>> = vec![None; lines.len()];
     for row in raw.lines() {
         let mut parts = row.splitn(3, '|').map(str::trim);
@@ -513,5 +537,15 @@ mod tests {
         let raw = "1|롤|플레이\n2|엔필드|플레이\n3|엔필드|플레이\n4|엔필드|플레이\n5|엔필드|플레이\n6|엔필드|플레이\n7|앱|개발\n8|디스코드|대화\n9|뉴스|읽기\n";
         let got: Vec<(String, i64)> = assign(&lines, raw).into_iter().map(|t| (t.name, t.ms)).collect();
         assert_eq!(got, [("Endfield".to_string(), 50), ("TFT".to_string(), 10), ("앱 개발".to_string(), 10), ("디스코드 대화".to_string(), 10), ("뉴스 읽기".to_string(), 10)]);
+    }
+
+    #[test]
+    fn game_client_and_match_become_one_topic() {
+        let line = |app: &str, title: &str, ms| Line { app: app.into(), site: None, channel: None, title: title.into(), ms };
+        let lines = [line("League of Legends", "League of Legends (TM) Client", 70), line("LeagueClientUx", "League of Legends", 11), line("TFTClient", "TFT", 5)];
+        let got: Vec<(String, i64)> = assign(&lines, "1|롤|플레이\n2|롤 클라이언트|대기\n3|롤|플레이\n").into_iter().map(|t| (t.name, t.ms)).collect();
+        assert_eq!(got, [("League of Legends".to_string(), 81), ("TFT".to_string(), 5)]);
+        assert_eq!(clean_app_title("Riot Client"), "Riot Client");
+        assert_eq!(clean_app_title("Some Game™ Launcher"), "Some Game");
     }
 }
