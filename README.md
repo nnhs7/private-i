@@ -34,7 +34,7 @@ and at the end of the day shows it as a timeline with time per app and per site.
 - **Topics, by an AI on your own PC.** When a day is over, a language model running locally groups it into topics
   named after what you actually worked on, such as "Operating Systems assignment" or "Stardew Valley", with the time
   spent on each and when. Videos are grouped by channel, such as "YouTube (channel) watching"; channels you watched for less than 10 minutes
-  are grouped as just "YouTube". It runs while you are away from the keyboard, on the GPU
+  are grouped as just "YouTube". It runs while you are away from the keyboard, or right away when you click **Organize now** (with a progress bar), on the GPU
   through Vulkan when one is available, otherwise on the CPU.
 - **Lives in the tray.** Pause and resume tracking, open today's review, or quit from the tray menu.
   Starts with Windows (can be turned off).

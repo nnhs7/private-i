@@ -349,8 +349,9 @@ pub struct Run {
     pub gen_secs: f32,
 }
 
-pub fn group(model_path: &Path, lines: &[Line], known: &[String], gpu_layers: u32) -> Result<Run> {
+pub fn group(model_path: &Path, lines: &[Line], known: &[String], gpu_layers: u32, progress: &mut dyn FnMut(usize, usize)) -> Result<Run> {
     let t0 = std::time::Instant::now();
+    progress(0, lines.len());
     let mut backend = LlamaBackend::init()?;
     backend.void_logs();
     let params = LlamaModelParams::default().with_n_gpu_layers(gpu_layers);
@@ -397,18 +398,26 @@ pub fn group(model_path: &Path, lines: &[Line], known: &[String], gpu_layers: u3
     let mut out = Vec::new();
     let mut pos = tokens.len();
     let mut n_out = 0;
-    while n_out < MAX_OUTPUT {
+    let mut n_lines = 0;
+    while n_out < MAX_OUTPUT && n_lines < lines.len() {
         let tok = sampler.sample(&ctx, batch.n_tokens() - 1);
         if vocab.is_eog(tok) {
             break;
         }
-        out.extend(vocab.token_to_piece(tok, false, None));
+        let piece = vocab.token_to_piece(tok, false, None);
+        let new_lines = piece.iter().filter(|&&b| b == b'\n').count();
+        if new_lines > 0 {
+            n_lines += new_lines;
+            progress(n_lines.min(lines.len()), lines.len());
+        }
+        out.extend(piece);
         n_out += 1;
         batch.clear();
         batch.add(tok, pos as i32, &[0], true)?;
         pos += 1;
         ctx.decode(&mut batch)?;
     }
+    progress(lines.len(), lines.len());
     let raw = String::from_utf8_lossy(&out).into_owned();
     let topics = assign(lines, &raw);
     Ok(Run { topics, raw, prompt_tokens: tokens.len(), output_tokens: n_out, load_secs, gen_secs: t1.elapsed().as_secs_f32() })

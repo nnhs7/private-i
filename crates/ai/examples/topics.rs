@@ -38,11 +38,13 @@ fn main() {
         return;
     };
     let t = Instant::now();
-    let run = privatei_ai::group(&model, &day.lines, &known, gpu).expect("group");
+    let mut steps = Vec::new();
+    let run = privatei_ai::group(&model, &day.lines, &known, gpu, &mut |done, total| steps.push((done, total))).expect("group");
     let secs = t.elapsed().as_secs_f32();
     let verbose = args.iter().any(|a| a == "-v");
     if verbose {
         println!("{}", run.raw);
+        println!("progress: {} updates, first {:?}, last {:?}", steps.len(), steps.first(), steps.last());
     }
     for topic in &run.topics {
         let mut apps: Vec<&str> = Vec::new();

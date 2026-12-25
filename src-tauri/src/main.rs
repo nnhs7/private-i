@@ -41,6 +41,11 @@ fn get_icons(db: State<Db>) -> Result<privatei_store::Icons, String> {
 }
 
 #[tauri::command]
+fn run_topics(db: State<Db>, t: State<topics::Topics>, day: String) -> Result<(), String> {
+    t.request(&db.0.lock().unwrap(), &day)
+}
+
+#[tauri::command]
 fn rename_topic(db: State<Db>, from: String, to: String) -> Result<(), String> {
     let to = to.trim();
     if to.is_empty() || from == "기타" {
@@ -174,7 +179,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
-        .invoke_handler(tauri::generate_handler![get_day, get_topics, rename_topic, get_icons, get_update, check_update, install_update, get_models, select_model, download_model, cancel_download, get_settings, save_settings])
+        .invoke_handler(tauri::generate_handler![get_day, get_topics, run_topics, rename_topic, get_icons, get_update, check_update, install_update, get_models, select_model, download_model, cancel_download, get_settings, save_settings])
         .setup(|app| {
             let data = app.path().data_dir()?;
             let dir = data.join("PrivateI");
@@ -203,7 +208,7 @@ fn main() {
             app.manage(update::Update::default());
             let models_dir = dir.join("models");
             app.manage(models::Models::new(models_dir.clone()));
-            let t = topics::Topics { models: models_dir, status: Default::default() };
+            let t = topics::Topics::new(models_dir);
             topics::start(app.handle().clone(), &db_path, &t)?;
             icons::start(app.handle().clone(), &db_path)?;
             app.manage(t);

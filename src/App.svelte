@@ -24,11 +24,11 @@
   }
   const logicalToday = (t) => toInput(new Date(t - dayStart * 3600e3));
   const TOPIC_STATE = {
-    today: '하루가 끝나면 이날 한 일을 주제별로 정리해요.',
-    waiting: '정리 대기 중이에요. 2분쯤 자리를 비우면 정리를 시작해요.',
+    today: '하루가 끝나면 이날 한 일을 주제별로 정리해요. 지금 정리를 누르면 바로 정리해요.',
+    waiting: '정리 대기 중이에요. 2분쯤 자리를 비우거나 지금 정리를 누르면 시작해요.',
     running: '주제를 정리하고 있어요.',
     no_model: '주제 정리에 쓸 AI 모델이 없어요. 설정에서 받을 수 있어요.',
-    failed: '이날은 주제를 정리하지 못했어요. 앱을 다시 켜면 다시 시도해요.',
+    failed: '이날은 주제를 정리하지 못했어요. 지금 정리를 눌러 다시 시도할 수 있어요.',
   };
 
   let date = $state(toInput(new Date()));
@@ -106,7 +106,7 @@
     return iconOf(p, d || null);
   }
   const topicList = $derived(
-    topics?.state === 'done' ? topics.topics.map((t) => ({ ...t, icon: dominant(t.spans), other: t.name === '기타' })) : []
+    topics?.topics?.length ? topics.topics.map((t) => ({ ...t, icon: dominant(t.spans), other: t.name === '기타' })) : []
   );
   const blocks = $derived.by(() => {
     const raw = topicList.length
@@ -190,6 +190,14 @@
       error = `이름을 바꾸지 못했어요: ${err}`;
     }
   }
+  async function runTopics() {
+    try {
+      await invoke('run_topics', { day: date });
+      topics = await invoke('get_topics', { day: date });
+    } catch (err) {
+      error = `주제 정리를 시작하지 못했어요: ${err}`;
+    }
+  }
   async function refreshUpdate() {
     if (dialog?.open) update = await invoke('get_update');
   }
@@ -225,6 +233,7 @@
     });
     loadIcons();
     const unTopics = listen('topics', () => { load(date); loadIcons(); });
+    const unProgress = listen('topics-progress', () => invoke('get_topics', { day: date }).then((t) => (topics = t)));
     const unIcons = listen('icons', loadIcons);
     const unModels = listen('models', refreshModels);
     const unUpdate = listen('update', refreshUpdate);
@@ -233,7 +242,7 @@
       if (isToday) { load(date); loadIcons(); }
     }, 60_000);
     const unlisten = listen('open-today', () => { date = logicalToday(Date.now()); });
-    return () => { clearInterval(timer); unlisten.then((f) => f()); unTopics.then((f) => f()); unIcons.then((f) => f()); unModels.then((f) => f()); unUpdate.then((f) => f()); };
+    return () => { clearInterval(timer); unlisten.then((f) => f()); unTopics.then((f) => f()); unProgress.then((f) => f()); unIcons.then((f) => f()); unModels.then((f) => f()); unUpdate.then((f) => f()); };
   });
 </script>
 
@@ -270,12 +279,23 @@
         <section class="main-col">
           <div class="section-head">
             <h2>{topicList.length ? '주제' : '활동'}</h2>
+            <div class="head-tools">
+            {#if topics && topics.state !== 'no_model'}
+              <button class="run" disabled={topics.state === 'running'} onclick={runTopics}>{topicList.length ? '다시 정리' : '지금 정리'}</button>
+            {/if}
             <div class="switch" role="group" aria-label="보기 방식">
               <button class={{ on: mode === 'schedule' }} aria-pressed={mode === 'schedule'} onclick={() => (mode = 'schedule')}>시간표</button>
               <button class={{ on: mode === 'list' }} aria-pressed={mode === 'list'} onclick={() => (mode = 'list')}>목록</button>
             </div>
+            </div>
           </div>
-          {#if topics && topics.state !== 'done'}
+          {#if topics?.state === 'running'}
+            {const [done, total] = $derived(topics.progress ?? [0, 0])}
+            <div class="progress" role="status">
+              <progress max={total || 1} value={done} aria-label="주제 정리 진행률"></progress>
+              <span class="muted">{total ? `주제를 정리하고 있어요 (${done}/${total}줄)` : 'AI 모델을 불러오고 있어요'}</span>
+            </div>
+          {:else if topics && topics.state !== 'done'}
             <p class="muted note">{TOPIC_STATE[topics.state]}{#if mode === 'schedule'} 그전까지는 앱 기준으로 보여 줘요.{/if}</p>
           {:else if topics?.state === 'done' && !topicList.length}
             <p class="muted note">정리할 활동이 없었어요.</p>
@@ -486,6 +506,11 @@
   .switch button { border: 0; border-radius: 0; background: none; padding: 0.2rem 0.75rem; font-size: 0.9rem; color: var(--muted); }
   .switch button.on { background: var(--night-2); color: var(--text); }
   .note { margin: 0 0 0.75rem; font-size: 0.9rem; }
+  .head-tools { display: flex; align-items: center; gap: 0.5rem; }
+  .run { font-size: 0.9rem; padding: 0.2rem 0.75rem; }
+  .run:disabled { opacity: 0.5; cursor: default; }
+  .progress { display: flex; flex-direction: column; gap: 0.3rem; margin: 0 0 0.9rem; font-size: 0.9rem; }
+  .progress progress { width: 100%; height: 6px; accent-color: var(--amber); }
 
   .icon {
     width: 20px; height: 20px; border-radius: 5px; flex: none; display: inline-grid; place-items: center;
