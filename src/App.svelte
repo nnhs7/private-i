@@ -412,7 +412,7 @@
           {#if u.state === 'checking'}
             <span class="muted">확인하는 중…</span>
           {:else if u.state === 'latest'}
-            <span class="muted">최신 버전이에요.</span>
+            <span class="row"><span class="muted">최신 버전이에요.</span><button type="button" onclick={() => invoke('check_update')}>다시 확인</button></span>
           {:else if u.state === 'available'}
             <button type="button" class="primary" onclick={() => invoke('install_update')}>{u.version}로 업데이트 ({gb(u.size)})</button>
           {:else if u.state === 'downloading'}
@@ -525,6 +525,7 @@
   .models .consent .row { justify-content: flex-end; }
   .models code { word-break: break-all; }
   .update { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; margin-top: 1rem; }
+  .update .row { display: flex; align-items: center; gap: 0.75rem; }
   .update progress { flex: 1; accent-color: var(--amber); }
   .small { font-size: 0.82rem; margin: 0.3rem 0 0; }
   .primary { background: var(--amber); color: var(--night); border-color: var(--amber); font-weight: 600; }
