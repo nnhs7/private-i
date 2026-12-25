@@ -61,8 +61,16 @@ CREATE TABLE IF NOT EXISTS site_icons (
     domain TEXT PRIMARY KEY,
     png    BLOB NOT NULL
 );
-PRAGMA user_version = 5;
+CREATE TABLE IF NOT EXISTS topic_aliases (
+    key  TEXT PRIMARY KEY,
+    name TEXT NOT NULL
+);
+PRAGMA user_version = 6;
 ";
+
+pub fn name_key(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
+}
 
 impl Store {
     pub fn open(path: &Path) -> Result<Store, Error> {
@@ -211,12 +219,45 @@ impl Store {
         let mut stmt = self.conn.prepare_cached("SELECT id, name, ms, detail FROM topics WHERE day = ?1 ORDER BY ms DESC, id")?;
         let mut spans = self.conn.prepare_cached("SELECT start_ms, end_ms FROM topic_spans WHERE topic_id = ?1 ORDER BY start_ms")?;
         let rows: Vec<(i64, String, i64, String)> = stmt.query_map([day], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
-        let mut out = Vec::new();
+        let mut out: Vec<DayTopic> = Vec::new();
         for (id, name, ms, detail) in rows {
-            let spans = spans.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
-            out.push(DayTopic { name, ms, detail, spans });
+            let name = self.alias(&name)?.unwrap_or(name);
+            let spans: Vec<(i64, i64)> = spans.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+            match out.iter_mut().find(|t| t.name == name) {
+                Some(t) => {
+                    t.ms += ms;
+                    t.spans.extend(spans);
+                    t.spans.sort_unstable();
+                }
+                None => out.push(DayTopic { name, ms, detail, spans }),
+            }
         }
+        out.sort_by_key(|t| std::cmp::Reverse(t.ms));
         Ok(Some(out))
+    }
+
+    fn alias(&self, name: &str) -> Result<Option<String>, Error> {
+        self.conn.query_row("SELECT name FROM topic_aliases WHERE key = ?1", [name_key(name)], |r| r.get(0)).optional()
+    }
+
+    pub fn rename_topic(&mut self, from: &str, to: &str) -> Result<(), Error> {
+        let tx = self.conn.transaction()?;
+        tx.execute("UPDATE topic_aliases SET name = ?2 WHERE name = ?1", params![from, to])?;
+        tx.execute("INSERT OR REPLACE INTO topic_aliases (key, name) VALUES (?1, ?2)", params![name_key(from), to])?;
+        tx.commit()
+    }
+
+    pub fn topic_names(&self, from_day: &str, to_day: &str, except_day: &str) -> Result<Vec<String>, Error> {
+        let mut stmt = self.conn.prepare_cached("SELECT name, SUM(ms) FROM topics WHERE day >= ?1 AND day <= ?2 AND day <> ?3 GROUP BY name ORDER BY 2 DESC")?;
+        let raw: Vec<String> = stmt.query_map(params![from_day, to_day, except_day], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        let mut out: Vec<String> = Vec::new();
+        for name in raw {
+            let name = self.alias(&name)?.unwrap_or(name);
+            if name != "기타" && !out.contains(&name) {
+                out.push(name);
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -293,6 +334,42 @@ mod migrate {
         let s = Store::open(&path).unwrap();
         let evs = s.events_between(0, 100).unwrap();
         assert_eq!((evs.len(), evs[0].act.channel.clone()), (1, None));
+        drop(s);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod rename {
+    use super::*;
+
+    fn topic(name: &str, ms: i64, span: (i64, i64)) -> DayTopic {
+        DayTopic { name: name.into(), ms, detail: String::new(), spans: vec![span] }
+    }
+
+    #[test]
+    fn renamed_topics_merge_and_feed_known_names() {
+        let dir = std::env::temp_dir().join(format!("privatei-rename-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Store::open(&dir.join("t.db")).unwrap();
+        s.save_topics("2026-12-23", "m", 7, 0, &[topic("TFT 플레이", 30, (10, 20)), topic("롤토체스 플레이", 20, (1, 5)), topic("기타", 5, (30, 31))]).unwrap();
+        s.save_topics("2026-12-24", "m", 7, 0, &[topic("엔필드 플레이", 40, (1, 2))]).unwrap();
+
+        s.rename_topic("TFT 플레이", "전략적 팀 전투 플레이").unwrap();
+        s.rename_topic("롤토체스  플레이", "전략적 팀 전투 플레이").unwrap();
+        assert_eq!(
+            s.topics("2026-12-23").unwrap().unwrap(),
+            [
+                DayTopic { name: "전략적 팀 전투 플레이".into(), ms: 50, detail: String::new(), spans: vec![(1, 5), (10, 20)] },
+                topic("기타", 5, (30, 31)),
+            ]
+        );
+
+        s.rename_topic("전략적 팀 전투 플레이", "TFT").unwrap();
+        assert_eq!(s.topics("2026-12-23").unwrap().unwrap()[0].name, "TFT");
+
+        assert_eq!(s.topic_names("2026-12-01", "2026-12-31", "2026-12-24").unwrap(), ["TFT"]);
+        assert_eq!(s.topic_names("2026-12-01", "2026-12-31", "2026-12-30").unwrap(), ["엔필드 플레이", "TFT"]);
         drop(s);
         std::fs::remove_dir_all(&dir).unwrap();
     }

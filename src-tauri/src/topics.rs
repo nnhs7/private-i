@@ -11,6 +11,7 @@ use tauri::{AppHandle, Emitter};
 const IDLE_MS: u64 = 2 * 60_000;
 const LOOKBACK_DAYS: u64 = 7;
 const GPU_LAYERS: u32 = 99;
+const KNOWN_DAYS: u64 = 14;
 
 #[derive(Default)]
 pub struct Status {
@@ -103,7 +104,8 @@ fn run_day(store: &mut Store, models: &Path, d: NaiveDate, start_hour: u32) -> p
         if cfg!(all(windows, feature = "gpu")) && !vulkan_installed() {
             return Err("vulkan-1.dll not found".into());
         }
-        let run = privatei_ai::group(&models.join(file), &day.lines, GPU_LAYERS)?;
+        let known = store.topic_names(&key(d - Days::new(KNOWN_DAYS)), &key(d + Days::new(KNOWN_DAYS)), &key(d))?;
+        let run = privatei_ai::group(&models.join(file), &day.lines, &known, GPU_LAYERS)?;
         privatei_ai::day_topics(&events, &day, &run.topics, s, e)
     };
     store.save_topics(&key(d), file, privatei_ai::PROMPT_VERSION, now_ms(), &topics)?;

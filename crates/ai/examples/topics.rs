@@ -30,13 +30,15 @@ fn main() {
     let events = store.events_between(start, end).expect("query");
     let day = privatei_ai::day_lines(&events, start, end);
     println!("{} events -> {} lines, {} left out (lines under 1 minute)\n", events.len(), day.lines.len(), hm(day.dropped_ms));
+    let key = |d: NaiveDate| d.format("%Y-%m-%d").to_string();
+    let known = store.topic_names(&key(date - Days::new(14)), &key(date + Days::new(14)), &key(date)).expect("names");
 
     let Some(model) = model else {
-        print!("{}", privatei_ai::prompt(&day.lines));
+        print!("{}", privatei_ai::prompt(&day.lines, &known));
         return;
     };
     let t = Instant::now();
-    let run = privatei_ai::group(&model, &day.lines, gpu).expect("group");
+    let run = privatei_ai::group(&model, &day.lines, &known, gpu).expect("group");
     let secs = t.elapsed().as_secs_f32();
     let verbose = args.iter().any(|a| a == "-v");
     if verbose {

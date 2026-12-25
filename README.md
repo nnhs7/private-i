@@ -205,6 +205,11 @@ The model only writes, for each line, what it is about and what was done. Lines 
 topic, and the code adds up the time, so the model never does arithmetic. Its output is constrained by a grammar,
 so it always parses.
 
+To keep names the same from day to day, a program whose window title is mostly one name close to its own
+(a game such as `TFT` or `Endfield`) is named by that title instead of by the model, and the model sees the topic
+names of the surrounding days. Rename a topic in the list view and the new name sticks to that topic on every day,
+past and future.
+
 **Self-changing titles.** Terminal spinners or `(3) Inbox`-style counters change titles on their own.
 A title-only change within the same app and site is ignored while there is no input, and an event lasts
 at least 10 seconds.

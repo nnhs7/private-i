@@ -113,7 +113,7 @@ pub fn day_lines(events: &[Event], start_ms: i64, end_ms: i64) -> Day {
         if ms <= 0 {
             continue;
         }
-        let app = e.act.process.strip_suffix(".exe").unwrap_or(&e.act.process).to_string();
+        let app = app_name(&e.act.process).to_string();
         rows.push(Row { ev, app, site: e.act.domain.clone(), channel: e.act.channel.clone(), title: strip_noise(&e.act.title), ms });
     }
     strip_by(&mut rows, |r| r.app.clone());
@@ -148,7 +148,7 @@ const SYSTEM: &str = "너는 사용자의 하루 컴퓨터 활동 기록을 정�
 줄마다 `번호|대상|한 일` 한 줄을 써.
 대상: 그 창이 무엇에 대한 것인지. 창 제목에 나온 고유한 이름을 그대로 써 (작품명, 게임명, 프로젝트명, 과목, 인물, 상품, 글 제목의 핵심어).
 \"정보\", \"검색\", \"엔터테인먼트\", \"커뮤니티\", \"영상\" 같은 분야 이름은 대상이 아니야.
-같은 대상이면 앞에서 쓴 것과 글자까지 똑같이 써. 같은 대상을 영어, 한국어, 줄임말, 별명으로 다르게 부르면 처음 쓴 이름 하나로 통일해 (예: Stardew Valley와 스타듀 밸리, LoL과 리그 오브 레전드). 같은 게임의 클라이언트, 공략 사이트, 공략 영상은 모두 그 게임이 대상이야. 같은 시리즈의 작품들도 하나의 대상이야.
+같은 대상이면 앞에서 쓴 것과 글자까지 똑같이 써. 같은 대상을 영어, 한국어, 줄임말, 별명으로 다르게 부르면 처음 쓴 이름 하나로 통일해 (예: Stardew Valley와 스타듀 밸리, LoL과 리그 오브 레전드). 같은 게임의 클라이언트, 공략 사이트, 공략 영상은 모두 그 게임이 대상이야. 앱 이름이 다른 게임이면 다른 대상이야 (예: TFT와 리그 오브 레전드는 다른 게임). 같은 시리즈의 작품들도 하나의 대상이야.
 한 일: 짧은 동사구 (플레이, 시청, 찾아보기, 공략 보기, 개발, 대화, 과제, 쇼핑).
 제목만으로 대상을 알 수 없으면 대상에 -를 써.
 예시:
@@ -162,10 +162,18 @@ item ::= [0-9]{1,3} "|" field "|" field "\n"
 field ::= [^|\n]{1,30}
 "#;
 
-pub const PROMPT_VERSION: u32 = 6;
+pub const PROMPT_VERSION: u32 = 7;
 
-pub fn prompt(lines: &[Line]) -> String {
+const MAX_KNOWN: usize = 60;
+
+pub fn prompt(lines: &[Line], known: &[String]) -> String {
     let mut s = String::new();
+    if !known.is_empty() {
+        s += &format!(
+            "다른 날에 쓴 주제 이름: {}\n같은 대상이면 위 이름의 대상 부분을 글자 그대로 써.\n\n",
+            known.iter().take(MAX_KNOWN).map(String::as_str).collect::<Vec<_>>().join(", ")
+        );
+    }
     for (i, l) in lines.iter().enumerate() {
         let min = (l.ms + 30_000) / 60_000;
         s += &format!("{}. {} | {} | {} | {}분\n", i + 1, l.app, l.site.as_deref().unwrap_or("-"), l.title.replace('|', "/"), min);
@@ -177,7 +185,37 @@ fn subject_key(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
 }
 
+fn app_name(process: &str) -> &str {
+    process.strip_suffix(".exe").unwrap_or(process)
+}
+
+const APP_TITLE_SHARE: f64 = 0.8;
+
+fn names_match(app: &str, title: &str) -> bool {
+    let norm = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect::<String>();
+    let (a, t) = (norm(app), norm(title));
+    let prefix = a.chars().zip(t.chars()).take_while(|(x, y)| x == y).count();
+    !t.is_empty() && (a.contains(&t) || t.contains(&a) || prefix >= 4)
+}
+
+fn app_titles(lines: &[Line]) -> HashMap<&str, &str> {
+    let mut by_app: HashMap<&str, HashMap<&str, i64>> = HashMap::new();
+    for l in lines.iter().filter(|l| !privatei_core::is_browser(&format!("{}.exe", l.app))) {
+        *by_app.entry(&l.app).or_default().entry(&l.title).or_default() += l.ms;
+    }
+    by_app
+        .into_iter()
+        .filter_map(|(app, titles)| {
+            let total: i64 = titles.values().sum();
+            let (title, ms) = titles.into_iter().max_by_key(|&(_, ms)| ms)?;
+            let named = names_match(app, title) && !title.contains(" - ") && ms as f64 >= total as f64 * APP_TITLE_SHARE;
+            named.then_some((app, title))
+        })
+        .collect()
+}
+
 pub fn assign(lines: &[Line], raw: &str) -> Vec<Topic> {
+    let app_titles = app_titles(lines);
     let mut label: Vec<Option<(String, String)>> = vec![None; lines.len()];
     for row in raw.lines() {
         let mut parts = row.splitn(3, '|').map(str::trim);
@@ -187,6 +225,11 @@ pub fn assign(lines: &[Line], raw: &str) -> Vec<Topic> {
             continue;
         }
         label[i] = Some((subject.to_string(), action.to_string()));
+    }
+    for (l, line) in label.iter_mut().zip(lines) {
+        if let Some(title) = app_titles.get(line.app.as_str()) {
+            *l = Some((title.to_string(), String::new()));
+        }
     }
     let mut fold_to: Vec<Option<String>> = vec![None; lines.len()];
     for ((l, fold), line) in label.iter_mut().zip(&mut fold_to).zip(lines) {
@@ -208,13 +251,13 @@ pub fn assign(lines: &[Line], raw: &str) -> Vec<Topic> {
             rest.push(i);
             continue;
         };
+        let name = if action.is_empty() || action == "-" || subject.ends_with(action.as_str()) { subject.clone() } else { format!("{subject} {action}") };
         let key = subject_key(subject);
-        match keys.iter().position(|k| *k == key) {
+        match keys.iter().position(|k| *k == key).or_else(|| topics.iter().position(|t| t.name == name)) {
             Some(t) => topics[t].lines.push(i),
             None => {
                 keys.push(key);
                 folds.push(fold_to[i].clone());
-                let name = if action.is_empty() || action == "-" || subject.ends_with(action.as_str()) { subject.clone() } else { format!("{subject} {action}") };
                 topics.push(Topic { name, lines: vec![i], ms: 0 });
             }
         }
@@ -306,7 +349,7 @@ pub struct Run {
     pub gen_secs: f32,
 }
 
-pub fn group(model_path: &Path, lines: &[Line], gpu_layers: u32) -> Result<Run> {
+pub fn group(model_path: &Path, lines: &[Line], known: &[String], gpu_layers: u32) -> Result<Run> {
     let t0 = std::time::Instant::now();
     let mut backend = LlamaBackend::init()?;
     backend.void_logs();
@@ -314,10 +357,10 @@ pub fn group(model_path: &Path, lines: &[Line], gpu_layers: u32) -> Result<Run> 
     let model = LlamaModel::load_from_file(&backend, model_path, &params)?;
 
     let tmpl = model.chat_template(None)?;
-    let msgs = [LlamaChatMessage::new("system".into(), SYSTEM.into())?, LlamaChatMessage::new("user".into(), prompt(lines))?];
+    let msgs = [LlamaChatMessage::new("system".into(), SYSTEM.into())?, LlamaChatMessage::new("user".into(), prompt(lines, known))?];
     let tmpl_src = tmpl.to_str()?;
     let mut text = if tmpl_src.contains("<|turn>") {
-        format!("<|turn>system\n{SYSTEM}<turn|>\n<|turn>user\n{}<turn|>\n<|turn>model\n", prompt(lines))
+        format!("<|turn>system\n{SYSTEM}<turn|>\n<|turn>user\n{}<turn|>\n<|turn>model\n", prompt(lines, known))
     } else {
         model.apply_chat_template(&tmpl, &msgs, true)?
     };
@@ -410,9 +453,9 @@ mod tests {
     fn topics_get_spans_and_small_ones_fold() {
         let m = 60_000;
         let events = [
-            ev(0, 10 * m, "code.exe", "x", false),
-            ev(10 * m, 12 * m, "notepad.exe", "y", false),
-            ev(12 * m, 20 * m, "code.exe", "x", false),
+            ev(0, 10 * m, "code.exe", "x - Code", false),
+            ev(10 * m, 12 * m, "notepad.exe", "y - Notepad", false),
+            ev(12 * m, 20 * m, "code.exe", "x - Code", false),
             ev(20 * m, 30 * m, "LockApp.exe", "", true),
             ev(30 * m, 30 * m + 500, "a.exe", "z", false),
         ];
@@ -428,7 +471,7 @@ mod tests {
 
     #[test]
     fn assign_groups_by_subject() {
-        let l = |ms| Line { app: "a".into(), site: None, channel: None, title: "t".into(), ms };
+        let l = |ms| Line { app: "whale".into(), site: None, channel: None, title: "t".into(), ms };
         let mut lines = vec![l(10), l(20), l(30), l(40), l(50)];
         let yt = |ms, c: Option<&str>| Line { app: "whale".into(), site: Some("m.youtube.com".into()), channel: c.map(Into::into), title: "v".into(), ms };
         lines.extend([yt(5, None), yt(6, Some("짧은 채널")), yt(MIN_CHANNEL_MS, Some("슈카월드"))]);
@@ -443,5 +486,23 @@ mod tests {
 ";
         let got: Vec<(String, Vec<usize>, i64)> = assign(&lines, raw).into_iter().map(|t| (t.name, t.lines, t.ms)).collect();
         assert_eq!(got, [("유튜브(슈카월드) 시청".into(), vec![7], MIN_CHANNEL_MS), ("기타".into(), vec![2, 3], 70), ("운영체제 과제".into(), vec![4], 50), ("해리 포터 찾아보기".into(), vec![0, 1], 30), ("유튜브 시청".into(), vec![5, 6], 11)]);
+    }
+
+    #[test]
+    fn prompt_lists_names_from_other_days() {
+        let lines = [Line { app: "a".into(), site: None, channel: None, title: "x|y".into(), ms: 90_000 }];
+        assert_eq!(prompt(&lines, &[]), "1. a | - | x/y | 2분\n");
+        let p = prompt(&lines, &["엔드필드 플레이".into(), "TFT".into()]);
+        assert!(p.starts_with("다른 날에 쓴 주제 이름: 엔드필드 플레이, TFT\n"));
+        assert!(p.ends_with("1. a | - | x/y | 2분\n"));
+    }
+
+    #[test]
+    fn apps_with_one_title_are_named_by_it() {
+        let line = |app: &str, title: &str| Line { app: app.into(), site: None, channel: None, title: title.into(), ms: 10 };
+        let lines = [line("TFTClient", "TFT"), line("Endfield", "Endfield"), line("Endfield", "Endfield"), line("Endfield", "Endfield"), line("Endfield", "Endfield"), line("Endfield", "UIPlatform"), line("Code", "a.rs - Visual Studio Code"), line("Discord", "일반 | MS"), line("whale", "뉴스")];
+        let raw = "1|롤|플레이\n2|엔필드|플레이\n3|엔필드|플레이\n4|엔필드|플레이\n5|엔필드|플레이\n6|엔필드|플레이\n7|앱|개발\n8|디스코드|대화\n9|뉴스|읽기\n";
+        let got: Vec<(String, i64)> = assign(&lines, raw).into_iter().map(|t| (t.name, t.ms)).collect();
+        assert_eq!(got, [("Endfield".to_string(), 50), ("TFT".to_string(), 10), ("앱 개발".to_string(), 10), ("디스코드 대화".to_string(), 10), ("뉴스 읽기".to_string(), 10)]);
     }
 }

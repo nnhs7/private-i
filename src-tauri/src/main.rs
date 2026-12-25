@@ -40,6 +40,15 @@ fn get_icons(db: State<Db>) -> Result<privatei_store::Icons, String> {
     db.0.lock().unwrap().icons().map_err(err)
 }
 
+#[tauri::command]
+fn rename_topic(db: State<Db>, from: String, to: String) -> Result<(), String> {
+    let to = to.trim();
+    if to.is_empty() || from == "기타" {
+        return Err("invalid name".into());
+    }
+    db.0.lock().unwrap().rename_topic(&from, to).map_err(err)
+}
+
 #[derive(Serialize)]
 struct UpdateView {
     version: &'static str,
@@ -165,7 +174,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
-        .invoke_handler(tauri::generate_handler![get_day, get_topics, get_icons, get_update, check_update, install_update, get_models, select_model, download_model, cancel_download, get_settings, save_settings])
+        .invoke_handler(tauri::generate_handler![get_day, get_topics, rename_topic, get_icons, get_update, check_update, install_update, get_models, select_model, download_model, cancel_download, get_settings, save_settings])
         .setup(|app| {
             let data = app.path().data_dir()?;
             let dir = data.join("PrivateI");

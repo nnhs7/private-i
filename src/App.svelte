@@ -42,6 +42,8 @@
   let models = $state(null);
   let consent = $state(null);
   let update = $state(null);
+  let editing = $state(null);
+  let draft = $state('');
   let now = $state(Date.now());
   let dialog;
 
@@ -173,6 +175,21 @@
     consent = null;
     dialog.showModal();
   }
+  function startRename(t) {
+    editing = t.name;
+    draft = t.name;
+  }
+  async function finishRename(save) {
+    const from = editing;
+    editing = null;
+    if (!save || !draft.trim() || draft.trim() === from) return;
+    try {
+      await invoke('rename_topic', { from, to: draft.trim() });
+      load(date);
+    } catch (err) {
+      error = `이름을 바꾸지 못했어요: ${err}`;
+    }
+  }
   async function refreshUpdate() {
     if (dialog?.open) update = await invoke('get_update');
   }
@@ -292,9 +309,20 @@
               {#each topicList as t}
                 <li class={{ other: t.other }}>
                   {@render badge(t.icon)}
-                  <span class="name">{t.name}</span>
+                  {#if editing === t.name}
+                    <input
+                      class="rename"
+                      bind:value={draft}
+                      aria-label="새 주제 이름"
+                      {@attach (el) => el.select()}
+                      onkeydown={(e) => { if (e.key === 'Enter') finishRename(true); if (e.key === 'Escape') finishRename(false); }}
+                      onblur={() => finishRename(true)}
+                    />
+                  {:else}
+                    <span class="name">{t.name}</span>
+                  {/if}
                   <span class="time">{dur(t.ms)}</span>
-                  <span class="spans">{spanText(t.spans)}</span>
+                  <span class="spans">{spanText(t.spans)}{#if !t.other && editing !== t.name}<button class="edit" onclick={() => startRename(t)}>이름 바꾸기</button>{/if}</span>
                   <span class="detail">{t.detail}</span>
                 </li>
               {/each}
@@ -494,6 +522,9 @@
     padding: 0.55rem 0; border-bottom: 1px solid var(--line);
   }
   .topic-list li.other { opacity: 0.7; }
+  .topic-list .rename { min-width: 0; padding: 0.15rem 0.4rem; background: var(--night); border: 1px solid var(--amber); border-radius: 4px; }
+  .topic-list .edit { margin-left: 0.6rem; padding: 0.05rem 0.5rem; font-size: 0.78rem; color: var(--muted); opacity: 0; }
+  .topic-list li:hover .edit, .topic-list .edit:focus-visible { opacity: 1; }
   .topic-list .spans, .topic-list .detail { grid-column: 2 / -1; color: var(--muted); font-size: 0.82rem; }
   .bars li {
     display: grid; grid-template-columns: auto 1fr auto; align-items: center;
