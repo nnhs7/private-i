@@ -65,11 +65,22 @@ CREATE TABLE IF NOT EXISTS topic_aliases (
     key  TEXT PRIMARY KEY,
     name TEXT NOT NULL
 );
-PRAGMA user_version = 6;
 ";
 
 pub fn name_key(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
+}
+
+fn keep_game_aliases(conn: &Connection) -> Result<(), Error> {
+    let aliases: Vec<(String, String)> = conn.prepare("SELECT key, name FROM topic_aliases")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    for (key, name) in aliases {
+        let plain = key.replace("(tm)", "").replace("(r)", "").replace(['™', '®'], "");
+        if plain != key {
+            let plain = plain.strip_suffix("client").or(plain.strip_suffix("launcher")).unwrap_or(&plain);
+            conn.execute("INSERT OR IGNORE INTO topic_aliases (key, name) VALUES (?1, ?2)", params![plain, name])?;
+        }
+    }
+    Ok(())
 }
 
 impl Store {
@@ -78,9 +89,16 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         conn.execute_batch(SCHEMA)?;
         if conn.prepare("SELECT channel FROM events LIMIT 0").is_err() {
             conn.execute_batch("ALTER TABLE events ADD COLUMN channel TEXT")?;
+        }
+        if version < 7 {
+            conn.execute("UPDATE events SET channel = NULL WHERE channel LIKE '%에서 새로운 콘텐츠 이용 가능'", [])?;
+            conn.execute("DELETE FROM app_icons WHERE process = 'privatei.exe'", [])?;
+            keep_game_aliases(&conn)?;
+            conn.pragma_update(None, "user_version", 7)?;
         }
         Ok(Store { conn })
     }
@@ -370,6 +388,45 @@ mod rename {
 
         assert_eq!(s.topic_names("2026-12-01", "2026-12-31", "2026-12-24").unwrap(), ["TFT"]);
         assert_eq!(s.topic_names("2026-12-01", "2026-12-31", "2026-12-30").unwrap(), ["엔필드 플레이", "TFT"]);
+        drop(s);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn upgrade_clears_channels_read_from_the_subscription_list() {
+        let dir = std::env::temp_dir().join(format!("privatei-channels-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("c.db");
+        let s = Store::open(&path).unwrap();
+        for (n, c) in ["구독 채널에서 새로운 콘텐츠 이용 가능", "영상 채널"].into_iter().enumerate() {
+            let act = Activity { process: "a.exe".into(), title: "t".into(), url: None, domain: None, channel: Some(c.into()), is_away: false };
+            s.insert(&act, n as i64 * 10, n as i64 * 10 + 5).unwrap();
+        }
+        s.conn.pragma_update(None, "user_version", 6).unwrap();
+        drop(s);
+        let s = Store::open(&path).unwrap();
+        let channels: Vec<_> = s.events_between(0, 100).unwrap().into_iter().map(|e| e.act.channel).collect();
+        assert_eq!(channels, vec![None, Some("영상 채널".into())]);
+        drop(s);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn upgrade_keeps_a_name_given_to_a_game_client() {
+        let dir = std::env::temp_dir().join(format!("privatei-aliases-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.db");
+        let mut s = Store::open(&path).unwrap();
+        s.rename_topic("League of Legends (TM) Client", "리그 오브 레전드").unwrap();
+        s.rename_topic("Riot Client", "라이엇").unwrap();
+        s.conn.pragma_update(None, "user_version", 6).unwrap();
+        drop(s);
+        let mut s = Store::open(&path).unwrap();
+        let t = |name: &str| DayTopic { name: name.into(), ms: 1, detail: String::new(), spans: vec![] };
+        s.save_topics("2026-12-22", "m", 8, 0, &[t("League of Legends"), t("Riot Client")]).unwrap();
+        let mut names: Vec<_> = s.topics("2026-12-22").unwrap().unwrap().into_iter().map(|t| t.name).collect();
+        names.sort();
+        assert_eq!(names, ["라이엇", "리그 오브 레전드"]);
         drop(s);
         std::fs::remove_dir_all(&dir).unwrap();
     }

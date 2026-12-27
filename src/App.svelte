@@ -2,21 +2,19 @@
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
   import { onMount } from 'svelte';
+  import Room from './Room.svelte';
+  import { schedule } from './schedule.js';
+  import { appName, dur, status } from './status.js';
+  import { THEMES, applyTheme, savedTheme } from './themes.js';
 
-  const PALETTE = ['#6aa9d8', '#7cc4a0', '#c99ad6', '#e0937e', '#d6c46c', '#8f9fe8', '#d88fb2', '#86c9c2'];
-  const OTHER = '#5d7186';
+  const PALETTE = ['#8f86ff', '#4fc1a6', '#ff6b78', '#f2b13e', '#58b1f0', '#d88fe0', '#9ccf5a', '#ff9a6b'];
+  const OTHER = '#7d86a8';
 
   const gb = (b) => (b >= 2 ** 30 ? `${(b / 2 ** 30).toFixed(1)}GB` : `${Math.max(1, Math.round(b / 2 ** 20))}MB`);
   const pad = (n) => String(n).padStart(2, '0');
   const toInput = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   const hm = (ms) => { const d = new Date(ms); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
-  const appName = (p) => p.replace(/\.exe$/i, '');
-  function dur(ms) {
-    const m = Math.round(ms / 60000);
-    if (m < 1) return `${Math.round(ms / 1000)}초`;
-    const h = Math.floor(m / 60);
-    return h ? `${h}시간 ${m % 60}분` : `${m}분`;
-  }
+  const hourText = (ms) => `${new Date(ms).getHours()}시`;
   let dayStart = $state(0);
   function bounds(value) {
     const [y, m, d] = value.split('-').map(Number);
@@ -26,7 +24,6 @@
   const TOPIC_STATE = {
     today: '하루가 끝나면 이날 한 일을 주제별로 정리해요. 지금 정리를 누르면 바로 정리해요.',
     waiting: '정리 대기 중이에요. 2분쯤 자리를 비우거나 지금 정리를 누르면 시작해요.',
-    running: '주제를 정리하고 있어요.',
     no_model: '주제 정리에 쓸 AI 모델이 없어요. 설정에서 받을 수 있어요.',
     failed: '이날은 주제를 정리하지 못했어요. 지금 정리를 눌러 다시 시도할 수 있어요.',
   };
@@ -37,6 +34,9 @@
   let icons = $state({ apps: {}, sites: {} });
   let mode = $state(localStorage.getItem('view') === 'list' ? 'list' : 'schedule');
   $effect(() => localStorage.setItem('view', mode));
+  let theme = $state(savedTheme());
+  $effect.pre(() => applyTheme(theme));
+  let paused = $state(false);
   let error = $state('');
   let settings = $state(null);
   let models = $state(null);
@@ -53,38 +53,23 @@
   );
   const colors = $derived(new Map((day?.apps ?? []).map((a, i) => [a.name, PALETTE[i] ?? OTHER])));
 
-  const range = $derived.by(() => {
-    const [s, e] = bounds(date);
-    const segs = day?.segments ?? [];
-    if (!segs.length) return [s + 9 * 3600e3, s + 18 * 3600e3];
-    const hour = 3600e3;
-    const first = Math.floor((segs[0].start_ms - s) / hour) * hour + s;
-    let last = Math.max(...segs.map((x) => x.end_ms));
-    if (isToday) last = Math.max(last, now);
-    return [first, Math.min(e, Math.ceil((last - s) / hour) * hour + s)];
-  });
-  const hours = $derived.by(() => {
-    const out = [];
-    for (let t = range[0]; t <= range[1]; t += 3600e3) out.push(t);
-    return out;
-  });
-  const HOUR_PX = 96;
-  const MIN_BLOCK_PX = 44;
-  const MIN_BLOCK_MS = 2 * 60_000;
+  const say = $derived(status({ isToday, now, paused, day, topics }));
   const MERGE_GAP = 10 * 60_000;
+  const TOP = 8;
+  let showAll = $state({ apps: false, sites: false });
 
   const SITES = [
     ['youtube.com', '#ff0033', '#fff', '▶'], ['netflix.com', '#e50914', '#fff', 'N'], ['twitch.tv', '#9146ff', '#fff', 'T'],
-    ['chzzk.naver.com', '#00ffa3', '#0c2a1f', '치'], ['naver.com', '#03c75a', '#fff', 'N'], ['google.com', '#fff', '#4285f4', 'G'],
-    ['github.com', '#e6ecf2', '#24292f', 'G'], ['namu.wiki', '#00a495', '#fff', '나'], ['tving.com', '#ff153c', '#fff', 'T'],
+    ['chzzk.naver.com', '#00ffa3', '#0c2a1f', '치'], ['naver.com', '#03c75a', '#fff', 'N'], ['google.com', '#fff', '#4285f4', 'G', '#4285f4'],
+    ['github.com', '#e6ecf2', '#24292f', 'G', '#8b949e'], ['namu.wiki', '#00a495', '#fff', '나'], ['tving.com', '#ff153c', '#fff', 'T'],
     ['laftel.net', '#816bff', '#fff', 'L'], ['disneyplus.com', '#0e3d8c', '#fff', 'D'], ['primevideo.com', '#1a98ff', '#fff', 'P'],
   ];
   const siteOf = (domain) => domain && SITES.find(([d]) => domain === d || domain.endsWith('.' + d));
   const hasSite = (domain) => domain && (icons.sites[domain] || siteOf(domain));
   const iconOf = (process, domain) => {
     const site = siteOf(domain);
-    if (domain && icons.sites[domain]) return { src: icons.sites[domain], label: domain, c: site?.[1] ?? colors.get(process) ?? OTHER };
-    if (site) return { bg: site[1], fg: site[2], glyph: site[3], label: site[0], c: site[1] };
+    if (domain && icons.sites[domain]) return { src: icons.sites[domain], label: domain, c: site?.[4] ?? site?.[1] ?? colors.get(process) ?? OTHER };
+    if (site) return { bg: site[1], fg: site[2], glyph: site[3], label: site[0], c: site[4] ?? site[1] };
     if (process && icons.apps[process]) return { src: icons.apps[process], label: appName(process), c: colors.get(process) ?? OTHER };
     const name = process ? appName(process) : domain ?? '?';
     return { bg: process ? colors.get(process) ?? OTHER : OTHER, fg: '#16222e', glyph: name[0].toUpperCase(), label: name, c: process ? colors.get(process) ?? OTHER : OTHER };
@@ -120,32 +105,7 @@
     }
     return out;
   });
-  const scheduled = $derived.by(() => {
-    const out = [];
-    for (const blk of blocks) {
-      const a = Math.max(blk.a, out.at(-1)?.b ?? range[0]);
-      const b = Math.min(blk.b, range[1]);
-      if (b - a >= MIN_BLOCK_MS) out.push({ ...blk, a, b });
-    }
-    return out;
-  });
-  const marks = $derived.by(() => {
-    const out = [{ t: range[0], y: 0 }];
-    const to = (t, h) => out.push({ t, y: out.at(-1).y + h });
-    for (const { a, b } of scheduled) {
-      if (a > out.at(-1).t) to(a, ((a - out.at(-1).t) / 3600e3) * HOUR_PX);
-      to(b, Math.max(MIN_BLOCK_PX, ((b - a) / 3600e3) * HOUR_PX));
-    }
-    if (range[1] > out.at(-1).t) to(range[1], ((range[1] - out.at(-1).t) / 3600e3) * HOUR_PX);
-    return out;
-  });
-  const y = (t) => {
-    let i = 1;
-    while (i < marks.length - 1 && marks[i].t < t) i++;
-    const p = marks[i - 1], q = marks[i] ?? p;
-    if (q.t === p.t) return p.y;
-    return p.y + ((Math.min(Math.max(t, p.t), q.t) - p.t) / (q.t - p.t)) * (q.y - p.y);
-  };
+  const scheduled = $derived(schedule(blocks, ...bounds(date), isToday ? now : null));
   const spanText = (spans) =>
     spans.slice(0, 4).map(([a, b]) => `${hm(a)}–${hm(b)}`).join(', ') + (spans.length > 4 ? ` 외 ${spans.length - 4}번` : '');
   const dataUrls = (m) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, `data:image/png;base64,${btoa(String.fromCharCode(...v))}`]));
@@ -164,6 +124,11 @@
     }
   }
   $effect(() => { load(date); });
+
+  function refreshToday() {
+    now = Date.now();
+    if (isToday) load(date);
+  }
 
   function shift(days) {
     const [y, m, d] = date.split('-').map(Number);
@@ -232,19 +197,20 @@
       date = logicalToday(Date.now());
     });
     loadIcons();
+    invoke('is_paused').then((p) => (paused = p));
+    const unPaused = listen('paused', (e) => { paused = e.payload; refreshToday(); });
     const unTopics = listen('topics', () => { load(date); loadIcons(); });
     const unProgress = listen('topics-progress', () => invoke('get_topics', { day: date }).then((t) => (topics = t)));
     const unIcons = listen('icons', loadIcons);
     const unModels = listen('models', refreshModels);
     const unUpdate = listen('update', refreshUpdate);
-    const timer = setInterval(() => {
-      now = Date.now();
-      if (isToday) { load(date); loadIcons(); }
-    }, 60_000);
+    const timer = setInterval(() => { refreshToday(); loadIcons(); }, 60_000);
     const unlisten = listen('open-today', () => { date = logicalToday(Date.now()); });
-    return () => { clearInterval(timer); unlisten.then((f) => f()); unTopics.then((f) => f()); unProgress.then((f) => f()); unIcons.then((f) => f()); unModels.then((f) => f()); unUpdate.then((f) => f()); };
+    return () => { clearInterval(timer); unPaused.then((f) => f()); unlisten.then((f) => f()); unTopics.then((f) => f()); unProgress.then((f) => f()); unIcons.then((f) => f()); unModels.then((f) => f()); unUpdate.then((f) => f()); };
   });
 </script>
+
+<svelte:window onfocus={refreshToday} />
 
 <main>
   <header>
@@ -260,6 +226,8 @@
     </div>
   </header>
 
+  <Room state={say.state} text={say.text} {theme} />
+
   {#if error}<p class="error">{error}</p>{/if}
 
   {#snippet badge(i)}
@@ -267,14 +235,10 @@
   {/snippet}
 
   {#if day}
-    <p class="totals">
-      컴퓨터 앞에서 <strong>{dur(day.active_ms)}</strong>
-      {#if day.away_ms > 0}<span class="muted">, 자리 비움 {dur(day.away_ms)}</span>{/if}
-    </p>
-
-    {#if day.segments.length === 0}
-      <p class="empty">이날은 기록이 없어요. Private I가 켜져 있는 동안 맨 앞에 띄운 창만 기록돼요.</p>
-    {:else}
+    {#if day.segments.length}
+      <p class="totals">
+        컴퓨터 앞에서 <strong>{dur(day.active_ms)}</strong>{#if day.away_ms > 0}<span class="muted">, 자리 비움 {dur(day.away_ms)}</span>{/if}
+      </p>
       <div class="board">
         <section class="main-col">
           <div class="section-head">
@@ -291,43 +255,72 @@
           </div>
           {#if topics?.state === 'running'}
             {const [done, total] = $derived(topics.progress ?? [0, 0])}
-            <div class="progress" role="status">
-              <progress max={total || 1} value={done} aria-label="주제 정리 진행률"></progress>
-              <span class="muted">{total ? `주제를 정리하고 있어요 (${done}/${total}줄)` : 'AI 모델을 불러오고 있어요'}</span>
-            </div>
+            <progress class="progress" max={total || 1} value={total ? done : undefined} aria-label="주제 정리 진행률"></progress>
           {:else if topics && topics.state !== 'done'}
-            <p class="muted note">{TOPIC_STATE[topics.state]}{#if mode === 'schedule'} 그전까지는 앱 기준으로 보여 줘요.{/if}</p>
+            <p class="muted note">{TOPIC_STATE[topics.state]}{#if mode === 'schedule'}{' '}그전까지는 앱 기준으로 보여 줘요.{/if}</p>
           {:else if topics?.state === 'done' && !topicList.length}
             <p class="muted note">정리할 활동이 없었어요.</p>
           {/if}
 
           {#if mode === 'schedule'}
-            <div class="schedule" style:height="{y(range[1])}px">
-              {#each hours as h}
-                <span class="hour" style:top="{y(h)}px"><span>{new Date(h).getHours()}시</span></span>
+            <ol class="schedule" style:height="{scheduled.height}px">
+              {#each scheduled.hours as h (h.t)}
+                <li class="hour" style:top="{h.y}px" aria-hidden="true">
+                  {#if scheduled.now === null || Math.abs(scheduled.now - h.y) > 18}<time>{hourText(h.t)}</time>{/if}
+                </li>
               {/each}
-              <div class="lane">
-                {#each scheduled as b}
-                  <button
-                    type="button"
-                    class={['block', { other: b.other }]}
-                    style:top="{y(b.a)}px"
-                    style:height="{y(b.b) - y(b.a) - 2}px"
-                    style:--c={b.other ? OTHER : b.icon.c}
-                    aria-label="{b.name}, {hm(b.a)}부터 {hm(b.b)}까지"
-                  >
-                    {@render badge(b.icon)}
-                    <span class="name">{b.name}</span>
-                    <span class="tip"><strong>{b.name}</strong><span>{hm(b.a)}–{hm(b.b)}, {dur(b.b - b.a)}</span></span>
-                  </button>
-                {/each}
-                {#if isToday && now < range[1]}<span class="now" style:top="{y(now)}px" title="지금"></span>{/if}
-              </div>
-            </div>
+              {#each scheduled.items as b (`${b.gap ? 'gap' : 'at'}${b.a}`)}
+                {#if b.gap}
+                  <li class="gap" style:top="{b.y}px">{hourText(b.a)} – {hourText(b.b)} 비어 있음</li>
+                {:else}
+                  <li class="slot" style:top="{b.y}px" style:height="{Math.max(3, b.h - 2)}px">
+                    {#if b.items}
+                      <button type="button" class="group" popovertarget="short-{b.a}" aria-label="짧게 한 일 {b.items.length}개, {hm(b.a)}부터 {hm(b.b)}까지">
+                        {#if b.h >= 18}
+                          <span class="group-head">
+                            <span>짧게 한 일 {b.items.length}개</span>
+                            {#if b.h < 60}{#each b.top.slice(0, 3) as t}{@render badge(t.icon)}{/each}{/if}
+                            <span class="len">{dur(b.ms)}</span>
+                          </span>
+                        {/if}
+                        {#if b.h >= 60}
+                          <span class="chips">
+                            {#each b.top.slice(0, 3) as t}
+                              <span class="chip">{@render badge(t.icon)}<span class="name">{t.name}</span><span class="muted">{dur(t.ms)}</span></span>
+                            {/each}
+                            {#if b.top.length > 3}<span class="muted">외 {b.top.length - 3}개</span>{/if}
+                          </span>
+                        {/if}
+                      </button>
+                      <ol class="shorts" id="short-{b.a}" popover>
+                        {#each b.items as i (i.a)}
+                          <li><time>{hm(i.a)}</time>{@render badge(i.icon)}<span class="name">{i.name}</span><span class="len">{dur(i.ms)}</span></li>
+                        {/each}
+                      </ol>
+                    {:else}
+                      <button
+                        type="button"
+                        class={{ block: true, low: b.h < 28 }}
+                        style:--c={b.other ? OTHER : b.icon.c}
+                        aria-label="{b.name}, {hm(b.a)}부터 {hm(b.b)}까지"
+                      >
+                        {#if b.h >= 16}
+                          {@render badge(b.icon)}
+                          <span class="name">{b.name}</span>
+                          <span class="len">{dur(b.ms)}</span>
+                        {/if}
+                        <span class="tip"><strong>{b.name}</strong><span>{hm(b.a)}–{hm(b.b)}, {dur(b.ms)}</span></span>
+                      </button>
+                    {/if}
+                  </li>
+                {/if}
+              {/each}
+              {#if scheduled.now !== null}<li class="now" style:top="{scheduled.now}px"><time>{hm(now)}</time></li>{/if}
+            </ol>
           {:else if topicList.length}
             <ol class="topic-list">
               {#each topicList as t}
-                <li class={{ other: t.other }}>
+                <li>
                   {@render badge(t.icon)}
                   {#if editing === t.name}
                     <input
@@ -362,32 +355,29 @@
         </section>
 
         <aside class="side-col">
-          <section>
-            <h2>앱별</h2>
+          {#snippet bars(key, list, name, icon)}
             <ol class="bars">
-              {#each day.apps as a}
+              {#each showAll[key] ? list : list.slice(0, TOP) as a}
                 <li>
-                  {@render badge(iconOf(a.name, null))}
-                  <span class="name">{appName(a.name)}</span>
+                  {@render badge(icon(a.name))}
+                  <span class="name">{name(a.name)}</span>
                   <span class="time">{dur(a.ms)}</span>
-                  <span class="bar" style:width="{(a.ms / day.apps[0].ms) * 100}%" style:background={colors.get(a.name)}></span>
+                  <span class="bar" style:width="{(a.ms / list[0].ms) * 100}%" style:background={icon(a.name).c}></span>
                 </li>
               {/each}
             </ol>
+            {#if list.length > TOP}
+              <button class="more" aria-expanded={showAll[key]} onclick={() => (showAll[key] = !showAll[key])}>{showAll[key] ? '접기' : `${list.length - TOP}개 더 보기`}</button>
+            {/if}
+          {/snippet}
+          <section>
+            <h2>앱별</h2>
+            {@render bars('apps', day.apps, appName, (n) => iconOf(n, null))}
           </section>
           <section>
             <h2>사이트별</h2>
             {#if day.domains.length}
-              <ol class="bars">
-                {#each day.domains as d}
-                  <li>
-                    {@render badge(iconOf(null, d.name))}
-                    <span class="name">{d.name}</span>
-                    <span class="time">{dur(d.ms)}</span>
-                    <span class="bar" style:width="{(d.ms / day.domains[0].ms) * 100}%"></span>
-                  </li>
-                {/each}
-              </ol>
+              {@render bars('sites', day.domains, (n) => n, (n) => iconOf(null, n))}
             {:else}
               <p class="muted">브라우저 주소를 읽은 기록이 없어요.</p>
             {/if}
@@ -402,12 +392,18 @@
   {#if settings}
     <form onsubmit={saveSettings}>
       <h2>설정</h2>
+      <fieldset class="themes">
+        <legend>색 테마</legend>
+        {#each THEMES as t}
+          <label class="check"><input type="radio" name="theme" value={t} bind:group={theme} />{t.name}</label>
+        {/each}
+      </fieldset>
       <label>
         입력이 없으면 자리 비움으로 볼 시간
         <span><input type="number" min="1" max="240" bind:value={settings.away_minutes} required /> 분</span>
       </label>
       <label>
-        타임라인에서 앞 활동에 합칠 짧은 전환
+        시간표에서 앞 활동에 합칠 짧은 전환
         <span><input type="number" min="0" max="600" bind:value={settings.merge_seconds} required /> 초 미만</span>
       </label>
       <label>
@@ -483,71 +479,92 @@
 </dialog>
 
 <style>
-  main { max-width: 1040px; margin: 0 auto; padding: 1.5rem 2rem 3rem; }
-  header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
+  main { max-width: 1144px; margin: 0 auto; padding: 1.25rem 2rem 3rem; }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem 1rem; flex-wrap: wrap; margin-bottom: 1rem; }
   .nav { display: flex; align-items: center; gap: 0.75rem; }
   .nav button { font-size: 1.25rem; line-height: 1; padding: 0.2rem 0.6rem; }
-  .nav button:disabled { opacity: 0.3; cursor: default; }
-  h1 { font-size: 1.6rem; font-weight: 600; margin: 0; letter-spacing: -0.01em; }
-  h2 { font-size: 1rem; font-weight: 600; margin: 2rem 0 0.75rem; }
+  .nav button:disabled { opacity: 0.35; cursor: default; }
+  h1, h2 { font-family: Galmuri, sans-serif; font-weight: 700; }
+  h1 { font-size: 1.45rem; margin: 0; }
+  h2 { font-size: 1.1rem; margin: 1.75rem 0 0.75rem; }
   .tools { display: flex; gap: 0.5rem; }
   .muted { color: var(--muted); }
-  .error { color: #f0a0a0; }
-  .totals { margin: 1.25rem 0 0.75rem; font-size: 1.1rem; }
+  .error { color: var(--bad); }
+  .totals { margin: 1rem 0 0; font-size: 1.05rem; }
   .totals strong { font-weight: 600; }
-  .empty { color: var(--muted); margin-top: 2rem; }
 
   .board { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 2.5rem; align-items: start; }
   @media (max-width: 820px) { .board { grid-template-columns: 1fr; gap: 0; } }
   .side-col { position: sticky; top: 1rem; }
-  .section-head { display: flex; justify-content: space-between; align-items: center; margin: 2rem 0 0.75rem; }
+  .section-head { display: flex; justify-content: space-between; align-items: center; margin: 1.75rem 0 0.75rem; }
   .section-head h2 { margin: 0; }
-  .switch { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .switch { display: flex; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
   .switch button { border: 0; border-radius: 0; background: none; padding: 0.2rem 0.75rem; font-size: 0.9rem; color: var(--muted); }
-  .switch button.on { background: var(--night-2); color: var(--text); }
+  .switch button.on { background: var(--accent); color: var(--on-accent); }
   .note { margin: 0 0 0.75rem; font-size: 0.9rem; }
   .head-tools { display: flex; align-items: center; gap: 0.5rem; }
   .run { font-size: 0.9rem; padding: 0.2rem 0.75rem; }
   .run:disabled { opacity: 0.5; cursor: default; }
-  .progress { display: flex; flex-direction: column; gap: 0.3rem; margin: 0 0 0.9rem; font-size: 0.9rem; }
-  .progress progress { width: 100%; height: 6px; accent-color: var(--amber); }
+  .progress { display: block; width: 100%; height: 6px; margin: 0 0 0.9rem; }
 
   .icon {
-    width: 20px; height: 20px; border-radius: 5px; flex: none; display: inline-grid; place-items: center;
+    width: 20px; height: 20px; border-radius: 3px; flex: none; display: inline-grid; place-items: center;
     font-size: 0.7rem; font-weight: 700; line-height: 1; object-fit: contain;
   }
 
-  .schedule { position: relative; margin-left: 2.75rem; }
-  .hour { position: absolute; left: -2.75rem; right: 0; border-top: 1px solid var(--line); }
-  .hour span { position: absolute; top: -0.6rem; left: 0; width: 2.3rem; text-align: right; font-size: 0.75rem; color: var(--muted); background: var(--night); }
-  .lane { position: absolute; left: 8px; right: 0; top: 0; bottom: 0; }
+  .schedule { position: relative; margin-bottom: 1.5rem; }
+  .schedule > li { position: absolute; left: 3.65rem; right: 0; }
+  .hour { border-top: 1px solid var(--line); }
+  .schedule > li > time { position: absolute; right: calc(100% + 0.75rem); white-space: nowrap; font-size: 0.85rem; line-height: 1; color: var(--muted); }
+  .gap { padding-top: 0.5rem; font-size: 0.87rem; color: var(--muted); }
+  .now { z-index: 1; height: 2px; margin-top: -1px; background: var(--accent); pointer-events: none; }
+  .schedule > .now > time { top: -0.4rem; color: var(--text); }
+  .block, .group { width: 100%; height: 100%; min-height: 0; padding: 0 0.9rem; color: var(--text); text-align: left; }
   .block {
-    position: absolute; left: 0; right: 0; display: flex; align-items: center; justify-content: center; gap: 0.5rem; padding: 0 0.75rem;
-    background: color-mix(in srgb, var(--c) 42%, var(--night-2));
-    border: 0; border-left: 4px solid var(--c); border-radius: 3px 10px 10px 3px;
-    overflow: visible; cursor: default; text-align: left; outline-offset: 1px;
+    position: relative; display: flex; align-items: center; gap: 0.7rem;
+    background: color-mix(in oklab, var(--c) var(--mix), var(--panel)); border: 0; border-radius: 4px; cursor: default;
   }
-  .block:hover, .block:focus-visible { z-index: 2; border-color: var(--c); background: color-mix(in srgb, var(--c) 58%, var(--night-2)); }
-  .block .icon { width: 28px; height: 28px; border-radius: 22%; font-size: 0.85rem; }
-  .block .name { min-width: 0; font-size: 0.9rem; font-weight: 500; color: var(--text); }
+  .slot:hover, .slot:focus-within { z-index: 2; }
+  .block:hover { box-shadow: inset 0 0 0 2px var(--c); }
+  .block .icon { width: 28px; height: 28px; font-size: 0.85rem; }
+  .block .name { min-width: 0; font-weight: 600; }
+  .block .len { margin-left: auto; flex: none; font-size: 0.93rem; }
+  .block.low { gap: 0.5rem; font-size: 0.8rem; line-height: 1; }
+  .block.low .icon { width: 12px; height: 12px; font-size: 0.55rem; }
+  .block.low .len { font-size: 0.8rem; }
+  .group {
+    display: flex; flex-direction: column; justify-content: center; gap: 0.35rem; overflow: hidden;
+    background: var(--bg); border: 1px dashed var(--muted); border-radius: 4px; font-size: 0.87rem; line-height: 1.1;
+  }
+  .group-head { display: flex; align-items: center; gap: 0.5rem; }
+  .group-head .icon { width: 14px; height: 14px; font-size: 0.55rem; }
+  .group .len, .shorts .len { margin-left: auto; flex: none; }
+  .chips { display: flex; align-items: center; gap: 1rem; white-space: nowrap; }
+  .chip { display: flex; align-items: center; gap: 0.4rem; min-width: 0; }
+  .chips > .muted, .chip .muted { flex: none; }
+  .shorts {
+    position-area: bottom; position-try-fallbacks: flip-block; margin: 4px 0; width: anchor-size(width); max-height: 60vh; overflow: auto;
+    padding: 0.4rem 0.9rem; background: var(--bg); color: var(--text); border: 2px solid var(--text);
+  }
+  .shorts li { display: flex; align-items: center; gap: 0.6rem; padding: 0.3rem 0; font-size: 0.93rem; }
+  .shorts time { width: 2.7rem; flex: none; font-size: 0.85rem; color: var(--muted); }
+  .shorts .name { min-width: 0; }
+  .more { width: 100%; margin-top: 0.5rem; font-size: 0.87rem; color: var(--muted); background: none; }
   .tip {
     display: none; position: absolute; left: 12px; bottom: calc(100% + 6px); z-index: 3; pointer-events: none;
     flex-direction: column; gap: 0.1rem; min-width: 12rem; max-width: 22rem; padding: 0.5rem 0.75rem;
-    background: var(--night); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+    background: var(--bg); border: 2px solid var(--text); border-radius: 0;
     font-size: 0.9rem;
   }
   .tip strong { font-weight: 600; }
   .tip span { color: var(--muted); font-size: 0.82rem; }
   .block:hover .tip, .block:focus-visible .tip { display: flex; }
-  .now { position: absolute; left: -8px; right: 0; height: 2px; background: var(--amber); }
-
   ol { list-style: none; margin: 0; padding: 0; }
   .topic-list li {
     display: grid; grid-template-columns: auto 1fr auto; column-gap: 0.6rem; align-items: center;
     padding: 0.55rem 0; border-bottom: 1px solid var(--line);
   }
-  .topic-list li.other { opacity: 0.7; }
-  .topic-list .rename { min-width: 0; padding: 0.15rem 0.4rem; background: var(--night); border: 1px solid var(--amber); border-radius: 4px; }
+  .topic-list .rename { min-width: 0; padding: 0.15rem 0.4rem; background: var(--bg); border: 1px solid var(--accent); border-radius: 4px; }
   .topic-list .edit { margin-left: 0.6rem; padding: 0.05rem 0.5rem; font-size: 0.78rem; color: var(--muted); opacity: 0; }
   .topic-list li:hover .edit, .topic-list .edit:focus-visible { opacity: 1; }
   .topic-list .spans, .topic-list .detail { grid-column: 2 / -1; color: var(--muted); font-size: 0.82rem; }
@@ -555,34 +572,37 @@
     display: grid; grid-template-columns: auto 1fr auto; align-items: center;
     column-gap: 0.5rem; padding: 0.3rem 0;
   }
-  .bars .bar { grid-column: 1 / -1; height: 3px; border-radius: 2px; background: var(--muted); opacity: 0.8; margin-top: 0.2rem; }
+  .bars .bar { grid-column: 1 / -1; height: 5px; margin-top: 0.25rem; }
   .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .time { color: var(--muted); font-size: 0.9rem; }
 
   dialog {
-    background: var(--night-2); color: var(--text); border: 1px solid var(--line);
-    border-radius: 10px; padding: 1.5rem; width: min(520px, 90vw); max-height: 90vh;
+    background: var(--panel); color: var(--text); border: 1px solid var(--line);
+    border-radius: 4px; padding: 1.5rem; width: min(520px, 90vw); max-height: 90vh;
   }
-  dialog::backdrop { background: rgba(10, 16, 24, 0.6); }
+  dialog::backdrop { background: rgb(0 0 0 / 0.55); }
   dialog h2 { margin-top: 0; }
   form label { display: flex; flex-direction: column; gap: 0.3rem; margin-bottom: 1rem; }
   form label input[type='number'] { width: 5rem; }
   form label.check { flex-direction: row; align-items: center; gap: 0.5rem; }
   .actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 1rem; }
-  .models { border: 1px solid var(--line); border-radius: 8px; padding: 0.75rem 1rem; margin: 1rem 0 0; }
+  .themes { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; border: 1px solid var(--line); border-radius: 4px; padding: 0.6rem 1rem; margin: 0 0 1rem; }
+  .themes legend { padding: 0 0.3rem; font-weight: 600; }
+  .themes label.check { margin: 0; }
+  .models { border: 1px solid var(--line); border-radius: 4px; padding: 0.75rem 1rem; margin: 1rem 0 0; }
   .models legend { padding: 0 0.3rem; font-weight: 600; }
   .models .model { padding: 0.5rem 0; border-top: 1px solid var(--line); }
   .models .model label { margin-bottom: 0.2rem; }
   .models .model p { margin: 0 0 0.4rem; font-size: 0.85rem; }
-  .models .tag { margin-left: 0.5rem; font-size: 0.75rem; color: var(--amber); }
-  .models progress { width: 100%; accent-color: var(--amber); }
+  .models .tag { margin-left: 0.5rem; font-size: 0.75rem; color: var(--accent); }
+  .models progress { width: 100%; }
   .models .row { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; }
-  .models .consent { background: var(--night); border-radius: 6px; padding: 0.6rem 0.75rem; }
+  .models .consent { background: var(--bg); border-radius: 4px; padding: 0.6rem 0.75rem; }
   .models .consent .row { justify-content: flex-end; }
   .models code { word-break: break-all; }
   .update { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; margin-top: 1rem; }
   .update .row { display: flex; align-items: center; gap: 0.75rem; }
-  .update progress { flex: 1; accent-color: var(--amber); }
+  .update progress { flex: 1; }
   .small { font-size: 0.82rem; margin: 0.3rem 0 0; }
-  .primary { background: var(--amber); color: var(--night); border-color: var(--amber); font-weight: 600; }
+  .primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 600; }
 </style>

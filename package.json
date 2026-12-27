@@ -1,12 +1,13 @@
 {
   "name": "privatei",
   "private": true,
-  "version": "0.4.7",
+  "version": "0.5.0",
   "license": "GPL-3.0-or-later",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "test": "node --test src/*.test.js",
     "tauri": "tauri"
   },
   "devDependencies": {

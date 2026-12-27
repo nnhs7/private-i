@@ -1,40 +1,51 @@
+@font-face { font-family: Galmuri; src: url('/fonts/Galmuri11.woff2'); }
+@font-face { font-family: Galmuri; font-weight: 700; src: url('/fonts/Galmuri11-Bold.woff2'); }
+@font-face { font-family: Pretendard; font-weight: 45 920; src: url('/fonts/PretendardVariable.woff2'); }
+
 :root {
-  --night: #1c2a38;
-  --night-2: #243548;
-  --line: #34485e;
-  --text: #e6ecf2;
-  --muted: #93a5b8;
-  --amber: #f2b45a;
-  color-scheme: dark;
-  font-family: 'Segoe UI Variable Text', 'Segoe UI', 'Malgun Gothic', system-ui, sans-serif;
+  font-family: Pretendard, 'Malgun Gothic', system-ui, sans-serif;
   font-size: 15px;
   line-height: 1.5;
   color: var(--text);
-  background: var(--night);
+  background: var(--bg);
   font-variant-numeric: tabular-nums;
+}
+:root[data-theme='night'] {
+  color-scheme: dark;
+  --bg: #17142b; --panel: #231f40; --line: #3d3668; --text: #f1ecff; --muted: #aaa2d2;
+  --accent: #ff9d4d; --on-accent: #24102a; --bad: #ff9aa8; --mix: 34%;
+}
+:root[data-theme='fog'] {
+  color-scheme: light;
+  --bg: #dbe4ea; --panel: #f5f9fb; --line: #afbecb; --text: #17254a; --muted: #4d5b79;
+  --accent: #c42a3d; --on-accent: #ffffff; --bad: #a81f31; --mix: 26%;
+}
+:root[data-theme='milk'] {
+  color-scheme: light;
+  --bg: #ffd9e5; --panel: #fff6f9; --line: #e79fbe; --text: #4a1f3d; --muted: #7d4c6a;
+  --accent: #c02565; --on-accent: #ffffff; --bad: #a81f31; --mix: 30%;
+}
+:root[data-theme='term'] {
+  color-scheme: dark;
+  --bg: #0e211d; --panel: #17342d; --line: #2c5649; --text: #dcf7e8; --muted: #8fbfab;
+  --accent: #ffd45e; --on-accent: #22220a; --bad: #ffa59a; --mix: 30%;
 }
 
 * { box-sizing: border-box; }
 body { margin: 0; }
-button, input { font: inherit; color: inherit; }
+button, input, select { font: inherit; color: inherit; }
 
-button {
-  background: var(--night-2);
+button, input, select {
+  background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 0.3rem 0.8rem;
-  cursor: pointer;
+  border-radius: 4px;
 }
-button:hover { border-color: var(--muted); }
-:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
-
-input {
-  background: var(--night-2);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 0.25rem 0.5rem;
-}
+button { padding: 0.3rem 0.8rem; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--muted); }
+input, select { padding: 0.25rem 0.5rem; }
+input[type='radio'], input[type='checkbox'], progress { accent-color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 @media (prefers-reduced-motion: reduce) {
-  * { transition: none !important; }
+  *, *::before, *::after { animation: none !important; transition: none !important; }
 }

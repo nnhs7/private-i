@@ -16,6 +16,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{App, AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
+struct Paused(Arc<AtomicBool>);
 struct Db(Mutex<Store>);
 
 fn err(e: impl ToString) -> String {
@@ -33,6 +34,11 @@ fn get_day(db: State<Db>, start_ms: i64, end_ms: i64) -> Result<DayView, String>
 #[tauri::command]
 fn get_topics(db: State<Db>, t: State<topics::Topics>, day: String) -> Result<topics::TopicsView, String> {
     topics::view(&db.0.lock().unwrap(), &t, &day).map_err(err)
+}
+
+#[tauri::command]
+fn is_paused(p: State<Paused>) -> bool {
+    p.0.load(Ordering::Relaxed)
 }
 
 #[tauri::command]
@@ -163,6 +169,7 @@ fn setup_tray(app: &App, paused: Arc<AtomicBool>, poke: std::sync::mpsc::Sender<
                     let _ = tray.set_tooltip(Some(if now_paused { "Private I: 일시정지됨" } else { "Private I: 기록 중" }));
                 }
                 let _ = poke.send(());
+                let _ = app.emit("paused", now_paused);
             }
             "today" => {
                 show(app);
@@ -179,7 +186,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
-        .invoke_handler(tauri::generate_handler![get_day, get_topics, run_topics, rename_topic, get_icons, get_update, check_update, install_update, get_models, select_model, download_model, cancel_download, get_settings, save_settings])
+        .invoke_handler(tauri::generate_handler![is_paused, get_day, get_topics, run_topics, rename_topic, get_icons, get_update, check_update, install_update, get_models, select_model, download_model, cancel_download, get_settings, save_settings])
         .setup(|app| {
             let data = app.path().data_dir()?;
             let dir = data.join("PrivateI");
@@ -205,6 +212,7 @@ fn main() {
             let paused = Arc::new(AtomicBool::new(false));
             let poke = tracker::start(&db_path, paused.clone())?;
             app.manage(Db(Mutex::new(store)));
+            app.manage(Paused(paused.clone()));
             app.manage(update::Update::default());
             let models_dir = dir.join("models");
             app.manage(models::Models::new(models_dir.clone()));

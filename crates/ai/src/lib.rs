@@ -162,7 +162,7 @@ item ::= [0-9]{1,3} "|" field "|" field "\n"
 field ::= [^|\n]{1,30}
 "#;
 
-pub const PROMPT_VERSION: u32 = 7;
+pub const PROMPT_VERSION: u32 = 8;
 
 const MAX_KNOWN: usize = 60;
 

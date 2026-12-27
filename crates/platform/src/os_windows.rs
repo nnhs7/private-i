@@ -195,6 +195,10 @@ pub fn youtube_channel(handle: isize) -> Option<String> {
             if !(href.contains("youtube.com/@") || href.contains("youtube.com/channel/")) {
                 continue;
             }
+            let class = link.CurrentClassName().ok().and_then(|c| String::try_from(c).ok()).unwrap_or_default();
+            if !class.contains("yt-formatted-string") {
+                continue;
+            }
             let name = link.CurrentName().ok().and_then(|n| String::try_from(n).ok()).unwrap_or_default();
             let name = name.trim();
             if !name.is_empty() {

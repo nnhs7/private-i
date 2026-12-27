@@ -24,6 +24,7 @@ jobs:
         with:
           shared-key: windows-gpu
       - run: npm ci
+      - run: npm test
       - run: npm run build
       - run: cargo test --workspace
       - run: npx tauri build --features gpu --no-bundle || npx tauri build --features gpu --no-bundle
