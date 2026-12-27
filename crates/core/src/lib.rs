@@ -72,6 +72,15 @@ pub fn video_site(domain: &str) -> Option<&'static str> {
     VIDEO_SITES.iter().find(|(s, _)| domain == *s || domain.ends_with(&format!(".{s}"))).map(|(_, name)| *name)
 }
 
+pub fn live_channel<'a>(url: &str, title: &'a str) -> Option<(&'a str, &'a str)> {
+    if !url.starts_with("chzzk.naver.com/live/") {
+        return None;
+    }
+    let (channel, rest) = title.split_once(" - ")?;
+    let show = rest.rsplit_once(" - CHZZK").map(|(show, _)| show)?;
+    Some((channel.trim(), show.trim()))
+}
+
 pub fn is_away(idle_ms: u64, settings: &Settings, fullscreen: bool, video: bool) -> bool {
     idle_ms >= settings.away_minutes as u64 * 60_000 && !fullscreen && !video
 }

@@ -91,9 +91,16 @@ impl Tracker {
         let channel = self.channel(&win, url.as_deref());
         let act = Activity { process: win.process, title: win.title, url, domain, channel, is_away: away };
 
+        if let (Some(c), Some(name)) = (&mut self.cur, &act.channel)
+            && c.act.channel.is_none()
+            && c.act == (Activity { channel: None, ..act.clone() })
+        {
+            self.store.set_channel(c.id, name)?;
+            c.act.channel = act.channel.clone();
+        }
         if let Some(c) = &self.cur {
             let title_only = c.act.process == act.process && c.act.domain == act.domain && c.act.is_away == act.is_away;
-            if c.act == act || (title_only && (idle >= TICK_MS as u64 || now - c.start_ms < MIN_EVENT_MS)) {
+            if c.act == act || (title_only && ((idle >= TICK_MS as u64 && !video) || now - c.start_ms < MIN_EVENT_MS)) {
                 return self.extend(now);
             }
         }
@@ -194,6 +201,20 @@ mod tests {
             rows(&s),
             vec![(0, 10, "a".into(), false), (10, 10, "a (10)".into(), false), (10, 310, "a (310)".into(), true)]
         );
+    }
+
+    #[test]
+    fn a_channel_that_loads_late_is_added_to_the_running_video() {
+        let (mut t, s) = setup("channel");
+        let url = || Some("https://www.youtube.com/watch?v=a".to_string());
+        t.url_cache = Some((1, "v - YouTube".into(), url()));
+        t.step(0, win("chrome.exe", "v - YouTube"), 0).unwrap();
+        t.channel_cache = Some((1, "v - YouTube".into(), "슈카월드".into()));
+        t.step(20 * S, win("chrome.exe", "v - YouTube"), 20_000).unwrap();
+        t.url_cache = Some((1, "w - YouTube".into(), url()));
+        t.step(60 * S, win("chrome.exe", "w - YouTube"), 60_000).unwrap();
+        let got: Vec<_> = s.events_between(0, i64::MAX / 2).unwrap().into_iter().map(|e| (e.end_ms / S, e.act.title, e.act.channel)).collect();
+        assert_eq!(got, vec![(20, "v - YouTube".into(), Some("슈카월드".into())), (60, "w - YouTube".into(), None)]);
     }
 
     #[test]

@@ -112,6 +112,11 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    pub fn set_channel(&self, id: i64, channel: &str) -> Result<(), Error> {
+        self.conn.execute("UPDATE events SET channel = ?2 WHERE id = ?1", params![id, channel])?;
+        Ok(())
+    }
+
     pub fn set_end(&self, id: i64, end_ms: i64) -> Result<(), Error> {
         self.conn.execute("UPDATE events SET end_ms = ?2 WHERE id = ?1", params![id, end_ms])?;
         Ok(())
