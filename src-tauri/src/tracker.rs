@@ -1,5 +1,5 @@
-use privatei_core::{Activity, clean_url, is_away, is_browser, is_lock_screen, is_video};
-use privatei_platform::ForegroundWindow;
+use privatei_core::{Activity, clean_url, is_away, is_browser, is_lock_screen, is_video, titles_match};
+use privatei_platform::{ForegroundWindow, Playing};
 use privatei_store::{Error, Store};
 use std::collections::HashSet;
 use std::path::Path;
@@ -12,6 +12,7 @@ const TICK: Duration = Duration::from_secs(10);
 const TICK_MS: i64 = TICK.as_millis() as i64;
 const GAP_MS: i64 = 3 * TICK_MS;
 const MIN_EVENT_MS: i64 = TICK_MS;
+const PAGE_SETTLE_MS: i64 = 5_000;
 
 pub fn start(db_path: &Path, paused: Arc<AtomicBool>) -> Result<Sender<()>, Error> {
     let store = Store::open(db_path)?;
@@ -23,7 +24,7 @@ pub fn start(db_path: &Path, paused: Arc<AtomicBool>) -> Result<Sender<()>, Erro
     std::thread::Builder::new()
         .name("tracker".into())
         .spawn(move || {
-            let mut t = Tracker { store, paused, cur: None, last_seen: now_ms(), url_cache: None, channel_cache: None, icons: HashSet::new() };
+            let mut t = Tracker { store, paused, cur: None, last_seen: now_ms(), url_cache: None, channel_cache: None, icons: HashSet::new(), now_playing: privatei_platform::now_playing };
             loop {
                 match rx.recv_timeout(TICK) {
                     Ok(()) | Err(RecvTimeoutError::Timeout) => {}
@@ -55,6 +56,7 @@ struct Tracker {
     url_cache: Option<(isize, String, Option<String>)>,
     channel_cache: Option<(isize, String, String)>,
     icons: HashSet<String>,
+    now_playing: fn() -> Vec<Playing>,
 }
 
 impl Tracker {
@@ -86,9 +88,10 @@ impl Tracker {
             Some((u, d)) => (Some(u), d),
             None => (None, None),
         };
-        let video = is_video(&win.process, domain.as_deref(), &win.title);
+        let media = domain.as_ref().and_then(|_| (self.now_playing)().into_iter().find(|p| titles_match(&win.title, &p.title)));
+        let video = is_video(&win.process, url.as_deref(), domain.as_deref(), &win.title) || media.as_ref().is_some_and(|p| p.playing);
         let away = is_lock_screen(&win.process) || is_away(idle, &settings, win.fullscreen, video);
-        let channel = self.channel(&win, url.as_deref());
+        let channel = self.channel(&win, url.as_deref(), media, now);
         let act = Activity { process: win.process, title: win.title, url, domain, channel, is_away: away };
 
         if let (Some(c), Some(name)) = (&mut self.cur, &act.channel)
@@ -116,17 +119,20 @@ impl Tracker {
         Ok(())
     }
 
-    fn channel(&mut self, w: &ForegroundWindow, url: Option<&str>) -> Option<String> {
-        if !url.is_some_and(|u| u.contains("youtube.com/watch")) {
-            return None;
-        }
+    fn channel(&mut self, w: &ForegroundWindow, url: Option<&str>, media: Option<Playing>, now: i64) -> Option<String> {
         if let Some((h, t, c)) = &self.channel_cache
             && *h == w.handle
             && *t == w.title
         {
             return Some(c.clone());
         }
-        let c = privatei_platform::youtube_channel(w.handle)?;
+        let artist = media.map(|p| p.artist.trim().to_string()).filter(|a| !a.is_empty());
+        let settled = self.cur.as_ref().is_some_and(|c| c.act.title == w.title && now - c.start_ms >= PAGE_SETTLE_MS);
+        let c = match artist {
+            Some(a) => a,
+            None if settled && url.is_some_and(|u| u.contains("youtube.com/watch")) => privatei_platform::youtube_channel(w.handle)?,
+            None => return None,
+        };
         self.channel_cache = Some((w.handle, w.title.clone(), c.clone()));
         Some(c)
     }
@@ -178,7 +184,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.db");
-        let t = Tracker { store: Store::open(&path).unwrap(), paused: Arc::default(), cur: None, last_seen: 0, url_cache: None, channel_cache: None, icons: HashSet::new() };
+        let t = Tracker { store: Store::open(&path).unwrap(), paused: Arc::default(), cur: None, last_seen: 0, url_cache: None, channel_cache: None, icons: HashSet::new(), now_playing: Vec::new };
         (t, Store::open(&path).unwrap())
     }
 
@@ -215,6 +221,20 @@ mod tests {
         t.step(60 * S, win("chrome.exe", "w - YouTube"), 60_000).unwrap();
         let got: Vec<_> = s.events_between(0, i64::MAX / 2).unwrap().into_iter().map(|e| (e.end_ms / S, e.act.title, e.act.channel)).collect();
         assert_eq!(got, vec![(20, "v - YouTube".into(), Some("슈카월드".into())), (60, "w - YouTube".into(), None)]);
+    }
+
+    #[test]
+    fn a_playing_page_is_video_on_any_site_and_gives_its_channel() {
+        let (mut t, s) = setup("playing");
+        t.now_playing = || vec![Playing { title: "결승전".into(), artist: "방송국".into(), playing: true }];
+        t.url_cache = Some((1, "결승전 | 새 사이트".into(), Some("https://video.example/1".into())));
+        for sec in (0..=600).step_by(10) {
+            t.step(sec * S, win("chrome.exe", "결승전 | 새 사이트"), (sec * S) as u64).unwrap();
+        }
+        t.now_playing = Vec::new;
+        t.step(610 * S, win("chrome.exe", "결승전 | 새 사이트"), 0).unwrap();
+        let got: Vec<_> = s.events_between(0, i64::MAX / 2).unwrap().into_iter().map(|e| (e.end_ms / S, e.act.channel, e.act.is_away)).collect();
+        assert_eq!(got, vec![(610, Some("방송국".into()), false)]);
     }
 
     #[test]

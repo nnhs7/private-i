@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use windows::Media::Control::{GlobalSystemMediaTransportControlsSessionManager, GlobalSystemMediaTransportControlsSessionPlaybackStatus};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
 use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW};
@@ -24,7 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, PWSTR};
 
-use crate::ForegroundWindow;
+use crate::{ForegroundWindow, Playing};
 
 static ON_CHANGE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 
@@ -180,6 +181,21 @@ pub fn browser_url(handle: isize) -> Option<String> {
         let value: IUIAutomationValuePattern = edit.GetCurrentPatternAs(UIA_ValuePatternId).ok()?;
         String::try_from(value.CurrentValue().ok()?).ok()
     })
+}
+
+pub fn now_playing() -> Vec<Playing> {
+    let read = || -> windows::core::Result<Vec<Playing>> {
+        let sessions = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()?.join()?.GetSessions()?;
+        let mut out = Vec::new();
+        for i in 0..sessions.Size()? {
+            let s = sessions.GetAt(i)?;
+            let Ok(info) = s.TryGetMediaPropertiesAsync().and_then(|p| p.join()) else { continue };
+            let playing = s.GetPlaybackInfo()?.PlaybackStatus()? == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
+            out.push(Playing { title: info.Title()?.to_string_lossy(), artist: info.Artist()?.to_string_lossy(), playing });
+        }
+        Ok(out)
+    };
+    read().unwrap_or_default()
 }
 
 pub fn youtube_channel(handle: isize) -> Option<String> {

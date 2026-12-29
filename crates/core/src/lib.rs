@@ -39,6 +39,7 @@ const VIDEO_SITES: &[(&str, &str)] = &[
     ("chzzk.naver.com", "치지직"), ("tv.naver.com", "네이버 TV"), ("tving.com", "TVING"),
     ("wavve.com", "웨이브"), ("watcha.com", "왓챠"), ("coupangplay.com", "쿠팡플레이"),
     ("disneyplus.com", "Disney+"), ("primevideo.com", "Prime Video"), ("laftel.net", "라프텔"),
+    ("sooplive.com", "SOOP"),
 ];
 const VIDEO_PLAYERS: &[&str] = &[
     "vlc.exe", "potplayermini64.exe", "potplayermini.exe", "mpc-hc64.exe", "mpc-hc.exe",
@@ -54,7 +55,7 @@ pub fn is_lock_screen(process: &str) -> bool {
     process.eq_ignore_ascii_case("LockApp.exe")
 }
 
-pub fn is_video(process: &str, domain: Option<&str>, title: &str) -> bool {
+pub fn is_video(process: &str, url: Option<&str>, domain: Option<&str>, title: &str) -> bool {
     let p = process.to_lowercase();
     if VIDEO_PLAYERS.contains(&p.as_str()) {
         return true;
@@ -63,13 +64,18 @@ pub fn is_video(process: &str, domain: Option<&str>, title: &str) -> bool {
         return false;
     }
     match domain {
-        Some(d) => video_site(d).is_some(),
+        Some(d) => video_site(d).is_some() && url.is_some_and(|u| u.contains('/')),
         None => VIDEO_SITES.iter().any(|(_, name)| title.contains(name)),
     }
 }
 
 pub fn video_site(domain: &str) -> Option<&'static str> {
     VIDEO_SITES.iter().find(|(s, _)| domain == *s || domain.ends_with(&format!(".{s}"))).map(|(_, name)| *name)
+}
+
+pub fn titles_match(window: &str, media: &str) -> bool {
+    let media = media.trim();
+    media.chars().count() >= 2 && window.contains(media)
 }
 
 pub fn live_channel<'a>(url: &str, title: &'a str) -> Option<(&'a str, &'a str)> {
@@ -260,13 +266,14 @@ mod tests {
 
     #[test]
     fn video_and_away() {
-        assert!(is_video("chrome.exe", Some("m.youtube.com"), ""));
-        assert!(is_video("msedge.exe", None, "Some clip - YouTube - Microsoft Edge"));
-        assert!(is_video("VLC.exe", None, "movie.mkv"));
-        assert!(!is_video("chrome.exe", Some("notyoutube.com"), ""));
-        assert!(is_video("firefox.exe", None, "Clip - YouTube — Mozilla Firefox"));
-        assert!(!is_video("Code.exe", None, "youtube.rs - Visual Studio Code"));
-        assert!(!is_video("chrome.exe", None, "LG 스마트 TV 추천 - Chrome"));
+        assert!(is_video("chrome.exe", Some("m.youtube.com/watch"), Some("m.youtube.com"), ""));
+        assert!(is_video("msedge.exe", None, None, "Some clip - YouTube - Microsoft Edge"));
+        assert!(is_video("VLC.exe", None, None, "movie.mkv"));
+        assert!(!is_video("chrome.exe", Some("youtube.com"), Some("youtube.com"), "YouTube"));
+        assert!(!is_video("chrome.exe", Some("notyoutube.com/a"), Some("notyoutube.com"), ""));
+        assert!(is_video("firefox.exe", None, None, "Clip - YouTube — Mozilla Firefox"));
+        assert!(!is_video("Code.exe", None, None, "youtube.rs - Visual Studio Code"));
+        assert!(!is_video("chrome.exe", None, None, "LG 스마트 TV 추천 - Chrome"));
 
         let s = Settings::default();
         assert!(!is_away(4 * 60_000, &s, false, false));

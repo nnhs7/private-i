@@ -61,7 +61,7 @@ Records are stored in `%APPDATA%\PrivateI\privatei.db`. Deleting that file delet
 | Process name | `chrome.exe` |
 | Window title | `Inbox - Gmail - Chrome` |
 | Browser address | `mail.google.com/mail/u/0` (anything after `?` or `#` is dropped) |
-| YouTube channel name | On `youtube.com/watch` only |
+| Channel name | For video playing in the browser, from Windows media info, or from the page on `youtube.com/watch` |
 | App and site icons | Copied from the executable and the browser's cache |
 
 Keystrokes, screen contents, the clipboard and file contents are never read. Window titles can include email subjects and document names, and the database is not encrypted yet.

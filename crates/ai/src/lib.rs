@@ -103,9 +103,12 @@ type LineKey = (String, Option<String>, Option<String>, String);
 
 const MIN_CHANNEL_MS: i64 = 10 * 60_000;
 const ONE_SHOW_SHARE: f64 = 0.8;
+const MAX_SHOW: usize = 20;
 
 pub fn day_lines(events: &[Event], start_ms: i64, end_ms: i64) -> Day {
-    let known: HashMap<&str, &str> = events.iter().filter_map(|e| Some((e.act.title.as_str(), e.act.channel.as_deref()?))).collect();
+    let mut by_length: Vec<&Event> = events.iter().collect();
+    by_length.sort_by_key(|e| e.end_ms - e.start_ms);
+    let known: HashMap<&str, &str> = by_length.into_iter().filter_map(|e| Some((e.act.title.as_str(), e.act.channel.as_deref()?))).collect();
     let mut rows: Vec<Row> = Vec::new();
     for (ev, e) in events.iter().enumerate() {
         if e.act.is_away {
@@ -155,7 +158,8 @@ const SYSTEM: &str = "너는 사용자의 하루 컴퓨터 활동 기록을 정�
 각 줄은 `번호. 앱 | 사이트 | 창 제목 | 시간` 형식이야.
 줄마다 `번호|대상|한 일` 한 줄을 써.
 대상: 그 창이 무엇에 대한 것인지. 창 제목에 나온 고유한 이름을 그대로 써 (작품명, 게임명, 프로젝트명, 과목, 인물, 상품, 글 제목의 핵심어).
-\"정보\", \"검색\", \"엔터테인먼트\", \"커뮤니티\", \"영상\" 같은 분야 이름은 대상이 아니야.
+\"정보\", \"검색\", \"엔터테인먼트\", \"커뮤니티\", \"영상\" 같은 분야 이름은 대상이 아니야. 유튜브, 라프텔, 넷플릭스 같은 사이트 이름도 대상이 아니야.
+영상 사이트에서는 제목에 나온 작품명, 방송 이름, 영상이 다루는 것이 대상이야. 제목을 통째로 옮기지 말고 핵심 이름만 짧게 쓰고, 회차 번호는 빼. 홈이나 목록 화면이면 대상에 -를 써.
 같은 대상이면 앞에서 쓴 것과 글자까지 똑같이 써. 같은 대상을 영어, 한국어, 줄임말, 별명으로 다르게 부르면 처음 쓴 이름 하나로 통일해 (예: Stardew Valley와 스타듀 밸리, LoL과 리그 오브 레전드). 같은 게임의 클라이언트, 공략 사이트, 공략 영상은 모두 그 게임이 대상이야. 앱 이름이 다른 게임이면 다른 대상이야 (예: TFT와 리그 오브 레전드는 다른 게임). 같은 시리즈의 작품들도 하나의 대상이야.
 한 일: 짧은 동사구 (플레이, 시청, 찾아보기, 공략 보기, 개발, 대화, 과제, 쇼핑).
 제목만으로 대상을 알 수 없으면 대상에 -를 써.
@@ -170,7 +174,7 @@ item ::= [0-9]{1,3} "|" field "|" field "\n"
 field ::= [^|\n]{1,30}
 "#;
 
-pub const PROMPT_VERSION: u32 = 9;
+pub const PROMPT_VERSION: u32 = 10;
 
 const MAX_KNOWN: usize = 60;
 
@@ -250,6 +254,11 @@ fn site_name(line: &Line) -> Option<&'static str> {
     line.site.as_deref().and_then(privatei_core::video_site).map(|s| if s == "YouTube" { "유튜브" } else { s })
 }
 
+fn names_the_site(subject: &str, site: &str, line: &Line) -> bool {
+    let key = subject_key(subject);
+    key == subject_key(site) || line.site.as_deref().is_some_and(|d| d.split('.').any(|part| part == key) || d == key)
+}
+
 fn channel_subjects(lines: &[Line], label: &[Option<(String, String)>]) -> HashMap<(&'static str, String), String> {
     let mut shows: HashMap<(&'static str, &str), HashMap<&str, i64>> = HashMap::new();
     for (line, l) in lines.iter().zip(label) {
@@ -263,7 +272,7 @@ fn channel_subjects(lines: &[Line], label: &[Option<(String, String)>]) -> HashM
             let total: i64 = shows.values().sum();
             let (show, ms) = shows.into_iter().max_by_key(|&(_, ms)| ms).unwrap_or_default();
             let (show_key, c_key) = (subject_key(show), subject_key(c));
-            let one = !show.is_empty() && show_key != c_key && show != site && ms as f64 >= total as f64 * ONE_SHOW_SHARE;
+            let one = !show.is_empty() && show.chars().count() <= MAX_SHOW && show_key != c_key && show != site && ms as f64 >= total as f64 * ONE_SHOW_SHARE;
             let subject = match one {
                 true if show_key.contains(&c_key) => show.to_string(),
                 true => format!("{c}의 {show}"),
@@ -274,10 +283,10 @@ fn channel_subjects(lines: &[Line], label: &[Option<(String, String)>]) -> HashM
         .collect()
 }
 
-fn with_channels(topic: &Topic, lines: &[Line]) -> String {
+fn with_channels(topic: &Topic, lines: &[Line], shows: &[Option<String>]) -> String {
     let mut by: HashMap<&str, i64> = HashMap::new();
     for &i in &topic.lines {
-        if let Some(c) = lines[i].channel.as_deref() {
+        if let Some(c) = shows[i].as_deref() {
             *by.entry(c).or_default() += lines[i].ms;
         }
     }
@@ -309,15 +318,23 @@ pub fn assign(lines: &[Line], raw: &str) -> Vec<Topic> {
             *l = Some((title.to_string(), String::new()));
         }
     }
+    let channels: Vec<String> = lines.iter().filter_map(|l| l.channel.as_ref()).map(|c| format!("{c}의 ")).collect();
+    for ((subject, _), _) in label.iter_mut().zip(lines).filter_map(|(l, line)| Some((l.as_mut()?, line.channel.as_ref()?))) {
+        if let Some(show) = channels.iter().find_map(|c| subject.strip_prefix(c.as_str())) {
+            *subject = show.to_string();
+        }
+    }
     let subjects = channel_subjects(lines, &label);
-    let mut fold_to: Vec<Option<String>> = vec![None; lines.len()];
-    for ((l, fold), line) in label.iter_mut().zip(&mut fold_to).zip(lines) {
+    let mut shows: Vec<Option<String>> = vec![None; lines.len()];
+    for ((l, show), line) in label.iter_mut().zip(&mut shows).zip(lines) {
         if let Some(site) = site_name(line) {
-            let subject = line.channel.as_ref().map_or_else(|| site.to_string(), |c| subjects[&(site, c.clone())].clone());
-            *l = Some((subject, "시청".to_string()));
-            if line.channel.is_some() {
-                *fold = Some(format!("{site} 시청"));
-            }
+            let titled = l.take().map(|(s, _)| s).filter(|s| !names_the_site(s, site, line));
+            let subject = match &line.channel {
+                Some(c) => Some(subjects[&(site, c.clone())].clone()),
+                None => titled.clone(),
+            };
+            *show = line.channel.clone().or(titled);
+            *l = Some((subject.unwrap_or_else(|| site.to_string()), "시청".to_string()));
         }
     }
 
@@ -331,12 +348,13 @@ pub fn assign(lines: &[Line], raw: &str) -> Vec<Topic> {
             continue;
         };
         let name = if action.is_empty() || action == "-" || subject.ends_with(action.as_str()) { subject.clone() } else { format!("{subject} {action}") };
-        let key = subject_key(subject);
+        let site = site_name(&lines[i]);
+        let key = format!("{}{}", site.unwrap_or_default(), subject_key(subject));
         match keys.iter().position(|k| *k == key).or_else(|| topics.iter().position(|t| t.name == name)) {
             Some(t) => topics[t].lines.push(i),
             None => {
                 keys.push(key);
-                folds.push(fold_to[i].clone());
+                folds.push(site.filter(|_| shows[i].is_some()).map(|s| format!("{s} 시청")));
                 topics.push(Topic { name, lines: vec![i], ms: 0 });
             }
         }
@@ -356,7 +374,7 @@ pub fn assign(lines: &[Line], raw: &str) -> Vec<Topic> {
     topics.retain(|t| !t.lines.is_empty());
     for t in &mut topics {
         if t.lines.iter().any(|&i| site_name(&lines[i]).is_some_and(|s| t.name == format!("{s} 시청"))) {
-            t.name = with_channels(t, lines);
+            t.name = with_channels(t, lines, &shows);
         }
     }
     if !rest.is_empty() {
@@ -578,7 +596,7 @@ mod tests {
 5|운영체제 과제|과제
 ";
         let got: Vec<(String, Vec<usize>, i64)> = assign(&lines, raw).into_iter().map(|t| (t.name, t.lines, t.ms)).collect();
-        assert_eq!(got, [("유튜브(슈카월드) 시청".into(), vec![7], MIN_CHANNEL_MS), ("기타".into(), vec![2, 3], 70), ("운영체제 과제".into(), vec![4], 50), ("해리 포터 찾아보기".into(), vec![0, 1], 30), ("유튜브 시청(짧은 채널)".into(), vec![5, 6], 11)]);
+        assert_eq!(got, [("유튜브(슈카월드) 시청".into(), vec![7], MIN_CHANNEL_MS), ("기타".into(), vec![2, 3], 70), ("운영체제 과제".into(), vec![4], 50), ("해리 포터 찾아보기".into(), vec![0, 1], 30), ("유튜브 시청(짧은 채널, 슈카월드)".into(), vec![5, 6], 11)]);
     }
 
     #[test]
@@ -586,10 +604,19 @@ mod tests {
         let m = 60_000;
         let line = |site: &str, c: Option<&str>, ms| Line { app: "whale".into(), site: Some(site.into()), channel: c.map(Into::into), title: "t".into(), ms: ms * m };
         let (cz, yt) = ("chzzk.naver.com", "youtube.com");
-        let lines = [line(cz, Some("파카"), 290), line(cz, Some("괴물쥐"), 5), line(cz, None, 3), line(yt, Some("슈카"), 20), line(yt, Some("슈카"), 15), line(yt, Some("침착맨"), 12), line(cz, Some("가"), 4), line(cz, Some("나"), 3)];
-        let raw = "1|괴물컵|시청\n2|괴물컵|시청\n3|-|-\n4|환율|시청\n5|반도체|시청\n6|침착맨|시청\n7|가|시청\n8|-|-\n";
+        let lines = [line(cz, Some("파카"), 290), line(cz, Some("괴물쥐"), 18), line(cz, None, 3), line(yt, Some("슈카"), 20), line(yt, Some("슈카"), 15), line(yt, Some("침착맨"), 12), line(cz, Some("가"), 4), line(cz, Some("나"), 3)];
+        let raw = "1|괴물컵|시청\n2|파카의 괴물컵|시청\n3|-|-\n4|환율|시청\n5|반도체|시청\n6|침착맨|시청\n7|가|시청\n8|-|-\n";
         let got: Vec<(String, i64)> = assign(&lines, raw).into_iter().map(|t| (t.name, t.ms / m)).collect();
-        assert_eq!(got, [("파카의 괴물컵 시청".to_string(), 290), ("유튜브(슈카) 시청".to_string(), 35), ("치지직 시청(괴물쥐, 가 등)".to_string(), 15), ("유튜브(침착맨) 시청".to_string(), 12)]);
+        assert_eq!(got, [("파카의 괴물컵 시청".to_string(), 290), ("유튜브(슈카) 시청".to_string(), 35), ("괴물쥐의 괴물컵 시청".to_string(), 18), ("유튜브(침착맨) 시청".to_string(), 12), ("치지직 시청(가, 나)".to_string(), 10)]);
+    }
+
+    #[test]
+    fn a_show_without_a_channel_names_the_topic() {
+        let line = |site: &str, min: i64| Line { app: "whale".into(), site: Some(site.into()), channel: None, title: "t".into(), ms: min * 60_000 };
+        let lines = [line("laftel.net", 22), line("laftel.net", 2), line("laftel.net", 5), line("netflix.com", 6), line("netflix.com", 2), line("youtube.com", 60), line("youtube.com", 11), line("game.example", 12)];
+        let raw = "1|투명한 밤|시청\n2|투명한 밤|시청\n3|라프텔|찾아보기\n4|에반게리온|시청\n5|-|-\n6|YouTube|시청\n7|롤|시청\n8|롤|플레이\n";
+        let got: Vec<(String, i64)> = assign(&lines, raw).into_iter().map(|t| (t.name, t.ms / 60_000)).collect();
+        assert_eq!(got, [("유튜브 시청".to_string(), 60), ("투명한 밤 시청".to_string(), 24), ("롤 플레이".to_string(), 12), ("롤 시청".to_string(), 11), ("Netflix 시청(에반게리온)".to_string(), 8), ("라프텔 시청".to_string(), 5)]);
     }
 
     #[test]
